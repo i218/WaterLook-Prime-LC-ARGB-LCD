@@ -3,8 +3,8 @@
 // Пакет: 2C cmd 01 len data… sum, sum — младший байт суммы всех предыдущих байтов.
 // Уходит выходным отчётом 65 байт: 00 (Report ID) + пакет + нули. Устройство отвечает
 // входным отчётом того же формата: 2C cmd 01 01 01 sum — «принято».
-//   0x20 — данные на экран: источник (00 CPU, 01 GPU), температура (целое, десятые),
-//          загрузка (целое ≤ 100, десятые), частота МГц (старший, младший байт).
+//   0x20 — данные на экран: источник (00 CPU, 01 GPU), температура (целое; число после точки 0..255, экран печатает его как есть),
+//          загрузка (целое ≤ 100; второй байт экран не показывает), частота МГц (старший, младший байт).
 //   0x10 — экран и темы: d0 (00 погасить, 01 включить), d1 (01 сменить тему),
 //          d2 (00 следующая, 01 предыдущая). Другие значения d2 не шлём: после d2 = 02
 //          устройство однажды перезагрузилось.
@@ -15,6 +15,56 @@ using System.Text;
 namespace PrimeLC
 {
     public enum ScreenSource { Cpu = 0, Gpu = 1 }
+
+    /// <summary>
+    /// Число в том виде, в каком его печатает экран: целая часть (байт) и число после точки (байт).
+    /// Второй байт экран не делит на 10, а печатает как есть: 5 и 128 → «5.128», 200 и 255 → «200.255».
+    /// Знака нет: 0xFF — это 255. Ведущих нулей нет: 2 и 5 → «2.5».
+    /// Загрузку экран печатает только целым числом: дробный байт принимает, но не показывает.
+    /// </summary>
+    public struct ScreenNumber
+    {
+        public readonly byte Whole, Frac;
+        public ScreenNumber(int whole, int frac) { Whole = (byte)whole; Frac = (byte)frac; }
+
+        /// <summary>Из показания датчика: одна цифра после точки (45,27 → «45.3»).</summary>
+        public static ScreenNumber FromValue(double v, int maxWhole)
+        {
+            int t10 = (int)Math.Round(Math.Max(0, Math.Min(maxWhole + 0.9, v)) * 10);
+            return new ScreenNumber(t10 / 10, t10 % 10);
+        }
+
+        /// <summary>
+        /// Из текста «5.128», «5,5» или «40»: после точки — число 0..maxFrac без ведущего нуля
+        /// (экран нулей не дописывает: байт 5 печатается «.5», так что «.05» не показать).
+        /// null и сообщение — если так не показать.
+        /// </summary>
+        public static ScreenNumber? Parse(string s, int maxWhole, int maxFrac, out string error)
+        {
+            error = null;
+            s = (s ?? "").Trim().Replace(',', '.');
+            string[] p = s.Split('.');
+            int w, f = 0;
+            if (p.Length > 2 || p[0] == "" || !int.TryParse(p[0], System.Globalization.NumberStyles.None, null, out w))
+            { error = "ожидается число вида 45 или 45.128"; return null; }
+            if (w > maxWhole) { error = "целая часть больше " + maxWhole; return null; }
+            if (p.Length == 2 && p[1] != "")
+            {
+                if (!int.TryParse(p[1], System.Globalization.NumberStyles.None, null, out f)) { error = "после точки — только цифры"; return null; }
+                if (f > maxFrac) { error = "после точки — число не больше " + maxFrac; return null; }
+                if (p[1].Length > 1 && p[1][0] == '0') { error = "после точки не может стоять ведущий 0: экран печатает число 0..255"; return null; }
+            }
+            return new ScreenNumber(w, f);
+        }
+
+        /// <summary>Загрузка: экран печатает её целым числом, поэтому округляем, а дробный байт — 0.</summary>
+        public static ScreenNumber Percent(double v)
+        {
+            return new ScreenNumber((int)Math.Round(Math.Max(0, Math.Min(100, v))), 0);
+        }
+
+        public override string ToString() { return Whole + "." + Frac; }
+    }
 
     public sealed class PrimeLcDevice : IDisposable
     {
@@ -71,11 +121,19 @@ namespace PrimeLC
 
         public static byte[] MetricsPacket(ScreenSource source, double temp, double load, int mhz)
         {
-            int t10 = (int)Math.Round(Math.Max(0, Math.Min(255.9, temp)) * 10);
-            int l10 = (int)Math.Round(Math.Max(0, Math.Min(100, load)) * 10);
+            return MetricsPacket(source, ScreenNumber.FromValue(temp, 255), ScreenNumber.Percent(load), mhz);
+        }
+
+        public static byte[] MetricsPacket(ScreenSource source, ScreenNumber temp, ScreenNumber load, int mhz)
+        {
             mhz = Math.Max(0, Math.Min(65535, mhz));
-            return Packet(CmdMetrics, (byte)source, (byte)(t10 / 10), (byte)(t10 % 10), (byte)(l10 / 10), (byte)(l10 % 10),
+            return Packet(CmdMetrics, (byte)source, temp.Whole, temp.Frac, Math.Min((byte)100, load.Whole), load.Frac,
                           (byte)(mhz >> 8), (byte)mhz);
+        }
+
+        public bool SendMetrics(ScreenSource source, ScreenNumber temp, ScreenNumber load, int mhz)
+        {
+            return Send(MetricsPacket(source, temp, load, mhz));
         }
 
         /// <summary>Отправить пакет и дождаться подтверждения; false — устройство не подтвердило.</summary>

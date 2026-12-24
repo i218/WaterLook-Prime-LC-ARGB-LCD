@@ -23,7 +23,7 @@ namespace PrimeLC
             "POST /api/screen   {on: true|false}",
             "POST /api/theme    {theme: 0..2} | {step: 'next'|'prev'} | {sync: 0..2}",
             "POST /api/source   {source: 'cpu'|'gpu'|'alternate'|'manual', alternateSeconds}",
-            "POST /api/manual   {temp, load, mhz, label: 'cpu'|'gpu'}   включает режим manual",
+            "POST /api/manual   {temp: '45.128', load: 0..100, mhz, label: 'cpu'|'gpu'}   включает режим manual",
             "POST /api/sending  {enabled: true|false}",
         };
 
@@ -95,10 +95,11 @@ namespace PrimeLC
                     {
                         if (method != "POST") return MethodNotAllowed();
                         AppSettings st = ctl.Settings;
-                        double temp = st.ManualTemp, load = st.ManualLoad;
-                        int mhz;
-                        bool any = TryNumber(body, "temp", 0, 255.9, ref temp);
-                        any |= TryNumber(body, "load", 0, 100, ref load);
+                        ScreenNumber? temp = TryScreen(body, "temp", 255, 255);
+                        int mhz, loadPct;
+                        // загрузку экран печатает только целым числом
+                        bool hasLoad = TryInt(body, "load", 0, 100, out loadPct);
+                        bool any = temp.HasValue || hasLoad;
                         bool hasMhz = TryInt(body, "mhz", 0, 65535, out mhz);
                         string label = GetString(body, "label");
                         if (label != null)
@@ -107,8 +108,8 @@ namespace PrimeLC
                             if (label != "cpu" && label != "gpu") throw new ApiBadRequest("label must be 'cpu' or 'gpu'");
                         }
                         if (!any && !hasMhz && label == null) throw new ApiBadRequest("give temp, load, mhz and/or label");
-                        st.ManualTemp = Math.Round(temp, 1);
-                        st.ManualLoad = Math.Round(load, 1);
+                        if (temp.HasValue) st.ManualTempScreen = temp.Value.ToString();
+                        if (hasLoad) st.ManualLoadPercent = loadPct;
                         if (hasMhz) st.ManualMhz = mhz;
                         if (label != null) st.ManualLabel = label == "gpu" ? "Gpu" : "Cpu";
                         st.Source = SourceMode.Manual.ToString();
@@ -158,8 +159,8 @@ namespace PrimeLC
             d["shown"] = ctl.LastSent == ScreenSource.Cpu ? "cpu" : "gpu";
             Dictionary<string, object> man = new Dictionary<string, object>();
             man["label"] = s.ManualLabel.ToLowerInvariant();
-            man["temp"] = s.ManualTemp;
-            man["load"] = s.ManualLoad;
+            man["temp"] = s.GetManualTemp().ToString();   // текстом, как на экране: «5.128»
+            man["load"] = s.ManualLoadPercent;
             man["mhz"] = s.ManualMhz;
             d["manual"] = man;
             d["cpu"] = ReadingJson(ctl.LastCpu);
@@ -209,20 +210,21 @@ namespace PrimeLC
             throw new ApiBadRequest(name + " must be true or false");
         }
 
-        static bool TryNumber(Dictionary<string, object> body, string name, double min, double max, ref double value)
+        /// <summary>Число для экрана: строка «5.128» или число 5.128; после точки — число 0..255, как его напечатает экран.</summary>
+        static ScreenNumber? TryScreen(Dictionary<string, object> body, string name, int maxWhole, int maxFrac)
         {
             object o;
-            if (!body.TryGetValue(name, out o) || o == null) return false;
-            double d;
-            try
+            if (!body.TryGetValue(name, out o) || o == null) return null;
+            string text = o as string;
+            if (text == null)
             {
-                if (o is string) d = double.Parse((string)o, CultureInfo.InvariantCulture);
-                else d = Convert.ToDouble(o, CultureInfo.InvariantCulture);
+                if (o is bool || o is Dictionary<string, object> || o is object[]) throw new ApiBadRequest(name + " must be a number or a string like \"45.128\"");
+                text = Convert.ToString(o, CultureInfo.InvariantCulture);   // JSON 5.10 приходит decimal и даёт «5.10»
             }
-            catch { throw new ApiBadRequest(name + " must be a number"); }
-            if (double.IsNaN(d) || d < min || d > max) throw new ApiBadRequest(string.Format(CultureInfo.InvariantCulture, "{0} must be in {1}..{2}", name, min, max));
-            value = d;
-            return true;
+            string err;
+            ScreenNumber? n = ScreenNumber.Parse(text, maxWhole, maxFrac, out err);
+            if (n == null) throw new ApiBadRequest(name + ": " + err);
+            return n;
         }
 
         static bool TryInt(Dictionary<string, object> body, string name, int min, int max, out int value)

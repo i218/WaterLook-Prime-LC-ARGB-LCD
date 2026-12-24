@@ -21,7 +21,8 @@ namespace PrimeLC
         // Версия формата settings.json. Новое поле с умолчанием версии не требует: при загрузке
         // недостающие поля берут значение из инициализатора и сразу дописываются в файл.
         // Версию поднимают, когда существующие настройки надо преобразовать, и добавляют шаг в Migrate.
-        public const int CurrentVersion = 1;
+        // 2 — ручные числа хранятся текстом так, как их печатает экран («5.128»), а не дробью.
+        public const int CurrentVersion = 2;
 
         public int SettingsVersion = CurrentVersion;
         public bool TrayEnabled = true;
@@ -30,8 +31,8 @@ namespace PrimeLC
         public string Source = "Cpu";         // Cpu, Gpu, Alternate, Manual
         public int AlternateSeconds = 5;
         public string ManualLabel = "Cpu";    // Manual: подпись на экране — Cpu или Gpu
-        public double ManualTemp = 40;        // Manual: температура, 0..255.9
-        public double ManualLoad = 0;         // Manual: загрузка, 0..100
+        public string ManualTempScreen = "40.0";   // Manual: температура как на экране: 0..255, после точки 0..255
+        public int ManualLoadPercent = 0;          // Manual: загрузка 0..100 — экран печатает её только целым числом
         public int ManualMhz = 0;             // Manual: частота, 0..65535
         public bool ScreenOn = true;
         public int Theme = 0;                 // какая тема, по счёту программы, сейчас на экране (0..2)
@@ -154,8 +155,38 @@ namespace PrimeLC
         /// <summary>Пошаговое обновление настроек из старого формата. raw — файл как есть.</summary>
         void Migrate(int fromVersion, Dictionary<string, object> raw)
         {
-            // первая версия формата — преобразовывать нечего
-            // if (fromVersion < 2) { ... }
+            if (fromVersion < 2)
+            {
+                // 1 → 2: ManualTemp и ManualLoad были дробями с одной цифрой после точки (3.5),
+                // теперь это текст ManualTempScreen («3.5», после точки — число 0..255) и целое ManualLoadPercent.
+                ManualTempScreen = OldManual(raw, "ManualTemp", 255) ?? ManualTempScreen;
+                object ol;
+                if (raw.TryGetValue("ManualLoad", out ol) && ol != null)
+                {
+                    try { ManualLoadPercent = (int)Math.Round(Convert.ToDouble(ol, System.Globalization.CultureInfo.InvariantCulture)); }
+                    catch { }
+                }
+            }
+            // if (fromVersion < 3) { ... }
+        }
+
+        static string OldManual(Dictionary<string, object> raw, string name, int maxWhole)
+        {
+            object o;
+            if (!raw.TryGetValue(name, out o) || o == null) return null;
+            try { return ScreenNumber.FromValue(Convert.ToDouble(o, System.Globalization.CultureInfo.InvariantCulture), maxWhole).ToString(); }
+            catch { return null; }
+        }
+
+        // методы, а не свойства: JavaScriptSerializer записал бы свойства в settings.json
+        public ScreenNumber GetManualTemp() { return ParseOr(ManualTempScreen, 255, 255); }
+        public ScreenNumber GetManualLoad() { return new ScreenNumber(Math.Max(0, Math.Min(100, ManualLoadPercent)), 0); }
+
+        static ScreenNumber ParseOr(string s, int maxWhole, int maxFrac)
+        {
+            string err;
+            ScreenNumber? n = ScreenNumber.Parse(s, maxWhole, maxFrac, out err);
+            return n ?? new ScreenNumber(0, 0);
         }
 
         void Normalize()
@@ -167,8 +198,8 @@ namespace PrimeLC
             Theme = ((Theme % PrimeLcDevice.ThemeCount) + PrimeLcDevice.ThemeCount) % PrimeLcDevice.ThemeCount;
             Source = GetSource().ToString();
             ManualLabel = ManualLabel == "Gpu" ? "Gpu" : "Cpu";
-            ManualTemp = Math.Round(Math.Max(0, Math.Min(255.9, ManualTemp)), 1);
-            ManualLoad = Math.Round(Math.Max(0, Math.Min(100, ManualLoad)), 1);
+            ManualTempScreen = GetManualTemp().ToString();   // неверный текст → 0.0
+            ManualLoadPercent = Math.Max(0, Math.Min(100, ManualLoadPercent));
             ManualMhz = Math.Max(0, Math.Min(65535, ManualMhz));
             if (CpuTempSource == null) CpuTempSource = "";
         }
@@ -282,8 +313,8 @@ namespace PrimeLC
 
         CheckBox chkScreen, chkSend, chkTray, chkAutostart, chkOffLock, chkOffSleep, chkApi;
         ComboBox cmbTheme, cmbSource, cmbManLabel;
-        NumericUpDown numAlt, numPort, numManTemp, numManLoad, numManMhz;
-        TextBox txtTemp;
+        NumericUpDown numAlt, numPort, numManLoad, numManMhz;
+        TextBox txtTemp, txtManTemp;
         Label lblCpu, lblGpu, lblTemp, lblApi, lblStatus, lblWarn;
         bool updatingUi, exiting;
 
@@ -349,10 +380,14 @@ namespace PrimeLC
             gData.Controls.Add(new Label { Text = "Вручную:", Left = 12, Top = 52, Width = 60 });
             cmbManLabel = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 74, Top = 48, Width = 54 };
             cmbManLabel.Items.AddRange(new object[] { "CPU", "GPU" });
-            numManTemp = new NumericUpDown { Left = 134, Top = 48, Width = 56, Minimum = 0, Maximum = 255.9m, DecimalPlaces = 1, Increment = 1 };
-            numManLoad = new NumericUpDown { Left = 216, Top = 48, Width = 56, Minimum = 0, Maximum = 100, DecimalPlaces = 1, Increment = 1 };
+            // текстом, как на экране: «45.128» — после точки число, которое экран напечатает как есть
+            txtManTemp = new TextBox { Left = 134, Top = 49, Width = 56 };
+            numManLoad = new NumericUpDown { Left = 216, Top = 48, Width = 56, Minimum = 0, Maximum = 100 };
             numManMhz = new NumericUpDown { Left = 292, Top = 48, Width = 64, Minimum = 0, Maximum = 65535, Increment = 100 };
-            gData.Controls.AddRange(new Control[] { cmbManLabel, numManTemp, numManLoad, numManMhz,
+            ToolTip tip = new ToolTip();
+            tip.SetToolTip(txtManTemp, "Температура как на экране: 0–255, после точки число 0–255 (45.128). Ведущих нулей после точки экран не печатает.");
+            tip.SetToolTip(numManLoad, "Загрузка 0–100: экран показывает её только целым числом.");
+            gData.Controls.AddRange(new Control[] { cmbManLabel, txtManTemp, numManLoad, numManMhz,
                 new Label { Text = "°C", Left = 192, Top = 52, Width = 22 },
                 new Label { Text = "%", Left = 274, Top = 52, Width = 16 },
                 new Label { Text = "МГц", Left = 358, Top = 52, Width = 40 } });
@@ -398,11 +433,12 @@ namespace PrimeLC
             cmbSource.SelectedIndexChanged += onSet;
             numAlt.ValueChanged += onSet;
             cmbManLabel.SelectedIndexChanged += onSet;
-            foreach (NumericUpDown n in new[] { numManTemp, numManLoad, numManMhz })
-            {
-                n.ValueChanged += onSet;
-                n.KeyUp += delegate { OnSettingsUi(); };   // число применяется по мере ввода, без Enter
-            }
+            // числа применяются по мере ввода, без Enter
+            txtManTemp.TextChanged += onSet;
+            numManLoad.ValueChanged += onSet;
+            numManLoad.KeyUp += delegate { OnSettingsUi(); };
+            numManMhz.ValueChanged += onSet;
+            numManMhz.KeyUp += delegate { OnSettingsUi(); };
             numPort.ValueChanged += onSet;
         }
 
@@ -547,8 +583,8 @@ namespace PrimeLC
                 numAlt.Value = settings.AlternateSeconds;
                 numAlt.Enabled = settings.GetSource() == SourceMode.Alternate;
                 cmbManLabel.SelectedIndex = settings.ManualLabel == "Gpu" ? 1 : 0;
-                if (!numManTemp.Focused) numManTemp.Value = (decimal)settings.ManualTemp;
-                if (!numManLoad.Focused) numManLoad.Value = (decimal)settings.ManualLoad;
+                if (!txtManTemp.Focused) txtManTemp.Text = settings.ManualTempScreen;
+                if (!numManLoad.Focused) numManLoad.Value = settings.ManualLoadPercent;
                 if (!numManMhz.Focused) numManMhz.Value = settings.ManualMhz;
                 EnableManual();
                 if (!txtTemp.Focused) txtTemp.Text = settings.CpuTempSource;
@@ -638,8 +674,10 @@ namespace PrimeLC
             settings.AlternateSeconds = (int)numAlt.Value;
             numAlt.Enabled = settings.GetSource() == SourceMode.Alternate;
             settings.ManualLabel = cmbManLabel.SelectedIndex == 1 ? "Gpu" : "Cpu";
-            settings.ManualTemp = (double)ParseTyped(numManTemp);
-            settings.ManualLoad = (double)ParseTyped(numManLoad);
+            // неверный текст не применяется: поле краснеет, на экране остаётся прежнее число
+            string err;
+            if (CheckScreenText(txtManTemp, 255, 255, out err)) settings.ManualTempScreen = ScreenNumber.Parse(txtManTemp.Text, 255, 255, out err).Value.ToString();
+            settings.ManualLoadPercent = (int)ParseTyped(numManLoad);
             settings.ManualMhz = (int)ParseTyped(numManMhz);
             EnableManual();
             settings.TrayEnabled = chkTray.Checked;
@@ -657,7 +695,18 @@ namespace PrimeLC
         void EnableManual()
         {
             bool m = settings.GetSource() == SourceMode.Manual;
-            foreach (Control c in new Control[] { cmbManLabel, numManTemp, numManLoad, numManMhz }) c.Enabled = m;
+            foreach (Control c in new Control[] { cmbManLabel, txtManTemp, numManLoad, numManMhz }) c.Enabled = m;
+        }
+
+        readonly ToolTip errTip = new ToolTip();
+
+        bool CheckScreenText(TextBox tb, int maxWhole, int maxFrac, out string err)
+        {
+            bool ok = ScreenNumber.Parse(tb.Text, maxWhole, maxFrac, out err) != null;
+            tb.BackColor = ok ? SystemColors.Window : Color.MistyRose;
+            if (ok) errTip.Hide(tb);
+            else if (tb.Focused) errTip.Show(err, tb, 0, tb.Height + 2, 3000);
+            return ok;
         }
 
         /// <summary>Число, набранное в поле, ещё до Enter (Value обновляется только при выходе из поля).</summary>

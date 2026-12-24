@@ -121,20 +121,26 @@ namespace PrimeLC
                 if (!settings.SendData) return;
 
                 ScreenSource src;
-                Reading r;
+                ScreenNumber temp, load;
+                int mhz;
                 if (settings.GetSource() == SourceMode.Manual)
                 {
-                    // числа, введённые вручную, с подписью CPU или GPU
+                    // числа, введённые вручную, как их напечатает экран, с подписью CPU или GPU
                     src = settings.ManualLabel == "Gpu" ? ScreenSource.Gpu : ScreenSource.Cpu;
-                    r = new Reading { Temp = settings.ManualTemp, Load = settings.ManualLoad, Mhz = settings.ManualMhz };
+                    temp = settings.GetManualTemp();
+                    load = settings.GetManualLoad();
+                    mhz = settings.ManualMhz;
                 }
                 else
                 {
                     src = PickSource();
-                    r = src == ScreenSource.Cpu ? c : g;
+                    Reading r = src == ScreenSource.Cpu ? c : g;
+                    temp = ScreenNumber.FromValue(r.Temp ?? 0, 255);
+                    load = ScreenNumber.Percent(r.Load ?? 0);
+                    mhz = r.Mhz ?? 0;
                 }
                 lastSendUtc = DateTime.UtcNow;
-                if (Do(delegate(PrimeLcDevice d) { return d.SendMetrics(src, r.Temp ?? 0, r.Load ?? 0, r.Mhz ?? 0); }, "Данные"))
+                if (Do(delegate(PrimeLcDevice d) { return d.SendMetrics(src, temp, load, mhz); }, "Данные"))
                 {
                     LastSent = src;
                     LastSentAt = DateTime.Now;
