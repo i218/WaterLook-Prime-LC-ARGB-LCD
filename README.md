@@ -1,90 +1,97 @@
 # WaterLook
 
-Своя программа для экрана водянки **ASUS Prime LC ARGB LCD** (USB `0B05:1BBE`) вместо «Prime LC ARGB LCD» от ASUS.
-Протокол экрана разобран в [protocol.md](protocol.md).
+A replacement for ASUS's "Prime LC ARGB LCD" app that drives the screen of the **ASUS Prime LC ARGB LCD**
+liquid cooler (USB `0B05:1BBE`). The screen protocol is documented in [protocol.md](protocol.md) (in Russian).
 
-- раз в секунду показывает на экране температуру, загрузку и частоту процессора или видеокарты, либо их по очереди,
-  либо числа, введённые вручную (в окне или через API);
-- включает и гасит экран, переключает три темы;
-- гасит экран при блокировке и сне ПК и включает обратно (отключается в настройках);
-- окно, иконка в трее, автозапуск;
-- локальный HTTP API на 127.0.0.1 с ключами.
+- once a second shows CPU or GPU temperature, load and clock on the screen, or alternates between them,
+  or shows numbers entered by hand (in the window or through the API);
+- turns the screen on and off and switches between its three themes;
+- turns the screen off when the PC is locked or goes to sleep, and back on afterwards (can be disabled);
+- window, tray icon, autostart;
+- local HTTP API on 127.0.0.1, protected by keys.
 
-Работает через системные `hid.dll`, счётчики Windows, NVML из драйвера NVIDIA и, для температуры процессора,
-драйвер [PawnIO](https://pawnio.eu) (ставится отдельно). Библиотек ASUS не использует.
+Uses the system `hid.dll`, Windows performance counters, NVML from the NVIDIA driver and, for the CPU temperature,
+the [PawnIO](https://pawnio.eu) driver (installed separately). No ASUS libraries are used.
 
-## Сборка
+The user interface is in Russian; the labels quoted below are given with a translation.
+
+## Build
 
 ```powershell
 .\build.ps1
 ```
 
-Нужен только .NET Framework 4 из Windows. Получится `WaterLook.exe`, настройки — `settings.json` рядом с ним.
+Only the .NET Framework 4 that ships with Windows is needed. The result is `WaterLook.exe`; settings are kept in
+`settings.json` next to it.
 
-## Откуда данные
+## Data sources
 
-| Что | Источник |
+| What | Source |
 |---|---|
-| Загрузка и частота CPU | счётчики `Processor Information`: `% Processor Utility`, `% Processor Performance` × базовая частота |
-| Температура, загрузка, частота GPU | NVML (`nvml.dll` ставится с драйвером NVIDIA) |
-| Температура CPU (AMD Ryzen) | драйвер PawnIO и его модуль `AMDFamily17.bin`: регистр SMN `0x59800` (Tctl) |
-| Температура CPU (другое) | регистр, который читает BIOS-метод ASUS WMI: `ec:0xNN` (RDEC) или `hwm:B:0xNN` (RHWM) |
+| CPU load and clock | `Processor Information` counters: `% Processor Utility`, `% Processor Performance` × base clock |
+| GPU temperature, load and clock | NVML (`nvml.dll` comes with the NVIDIA driver) |
+| CPU temperature (AMD Ryzen) | PawnIO driver with its `AMDFamily17.bin` module: SMN register `0x59800` (Tctl) |
+| CPU temperature (other) | a register read by an ASUS WMI BIOS method: `ec:0xNN` (RDEC) or `hwm:B:0xNN` (RHWM) |
 
-Температуру CPU Windows без драйвера не отдаёт. Источник задаётся в окне, поле «Источник»:
-пусто — PawnIO, `off` — не читать, `ec:…` / `hwm:…` — регистр ASUS WMI. Пока температура не читается, на экране 0 °C.
+Windows does not expose the CPU temperature without a driver. The source is set in the window, field «Источник»
+("Source"): empty means PawnIO, `off` means none, `ec:…` / `hwm:…` is an ASUS WMI register. While no temperature
+can be read, the screen shows 0 °C.
 
 ### PawnIO
 
-[PawnIO](https://pawnio.eu) — подписанный драйвер с открытым кодом, им пользуются LibreHardwareMonitor и FanControl.
-Сам он ничего не умеет: что можно делать с железом, решает загруженный модуль. WaterLook загружает официальный
-модуль `AMDFamily17.bin` ([third_party/PawnIO.Modules](third_party/PawnIO.Modules)) и вызывает из него только чтение SMN.
+[PawnIO](https://pawnio.eu) is a signed open-source driver, used by LibreHardwareMonitor and FanControl.
+By itself it can do nothing: what it may do with the hardware is decided by the module loaded into it. WaterLook
+loads the official `AMDFamily17.bin` module ([third_party/PawnIO.Modules](third_party/PawnIO.Modules)) and calls
+only its SMN read.
 
-1. Поставить драйвер: `PawnIO_setup.exe` из [namazso/PawnIO.Setup](https://github.com/namazso/PawnIO.Setup/releases).
-2. Запускать WaterLook с правами администратора: открыть драйвер может только такой процесс, иначе в окне
-   «PawnIO: нужны права администратора». Проще всего включить автозапуск (см. ниже).
+1. Install the driver: `PawnIO_setup.exe` from [namazso/PawnIO.Setup](https://github.com/namazso/PawnIO.Setup/releases).
+2. Run WaterLook as administrator: only such a process can open the driver; otherwise the window says
+   «PawnIO: нужны права администратора» ("administrator rights required"). The easiest way is autostart, below.
 
-Проверено на Ryzen 5 9600X: 44 °C в простое, 69 °C через 20 с полной нагрузки.
+Tested on a Ryzen 5 9600X: 44 °C idle, 69 °C after 20 s at full load.
 
-### Автозапуск
+### Autostart
 
-Галочка «Запускать вместе с Windows» создаёт задачу планировщика «WaterLook»: при входе пользователя она
-запускает `WaterLook.exe /tray` с наивысшими правами без запроса UAC. Создать и удалить задачу может только
-администратор, поэтому при смене галочки один раз спрашивает UAC; если отказаться, галочка вернётся.
-У задачи снят лимит времени (по умолчанию планировщик убивает задачу через 72 часа) и обычный приоритет.
+The «Запускать вместе с Windows» ("Start with Windows") checkbox creates a Task Scheduler task named "WaterLook".
+At user logon it starts `WaterLook.exe /tray` with the highest privileges and no UAC prompt. Only an administrator can
+create or delete the task, so changing the checkbox asks for UAC once; if the prompt is declined, the checkbox reverts.
+The task has no time limit (by default Task Scheduler kills a task after 72 hours) and normal priority.
 
-Если задача есть, WaterLook, открытый вручную без прав, не запускается сам, а запускает задачу и показывает окно
-копии с правами. `/notask` отключает это. Если exe переместили, при запуске программа обновит путь в задаче (UAC).
-Старое значение автозапуска в ключе `Run` программа убирает.
+When the task exists, WaterLook started by hand without rights does not run itself: it starts the task and shows the
+window of the elevated copy. `/notask` turns this off. If the exe has been moved, the program updates the path in the
+task on start (UAC). An older autostart entry under the `Run` registry key is removed.
 
 ### ASUS WMI
 
-Методы ASUS WMI только читают, но тоже требуют прав администратора. Регистр ищет скрипт
-[research/asus-wmi-probe.ps1](research/asus-wmi-probe.ps1): он снимает регистры в простое и под нагрузкой.
-На ASUS TUF GAMING B650-PLUS WIFI регистров так не прочитать: из двух экземпляров класса `ATK_0` на все запросы
-отвечает 0xFE, `AsusMbSwInterface_0` — 0 (дампы в `research/`).
+ASUS WMI methods only read, but they also need administrator rights. The
+[research/asus-wmi-probe.ps1](research/asus-wmi-probe.ps1) script looks for the register: it samples registers at idle
+and under load. On the ASUS TUF GAMING B650-PLUS WIFI no registers can be read this way: of the two instances of the
+class, `ATK_0` answers 0xFE to every request and `AsusMbSwInterface_0` answers 0 (dumps in `research/`).
 
-## Свои числа
+## Custom numbers
 
-Режим «Вручную» показывает на экране то, что введено в окне или через `POST /api/manual`. Числа — такие, какие умеет экран
-(подробнее в [protocol.md](protocol.md#как-экран-показывает-числа-проверено-на-устройстве-2026-12-24)):
+The «Вручную» ("Manual") mode shows what was entered in the window or sent with `POST /api/manual`. The numbers are
+limited to what the screen can show (details in
+[protocol.md](protocol.md#как-экран-показывает-числа-проверено-на-устройстве-2026-12-24)):
 
-- температура — 0–255, после точки число 0–255, экран печатает его как есть: `45.128`, `200.255`.
-  Ведущий ноль после точки не показать (`5.05` не примется);
-- загрузка — целое 0–100, дробную часть экран не показывает;
-- частота — 0–65535 МГц; подпись — CPU или GPU.
+- temperature: 0–255, and after the point a number 0–255 that the screen prints as is: `45.128`, `200.255`.
+  A leading zero after the point cannot be shown (`5.05` is rejected);
+- load: an integer 0–100, the screen does not show a fractional part;
+- clock: 0–65535 MHz; label: CPU or GPU.
 
-Отрицательных чисел экран не показывает.
+The screen cannot show negative numbers.
 
-## Темы
+## Themes
 
-Устройство не сообщает, какая тема на экране, и умеет только «следующая» и «предыдущая».
-Программа считает шаги сама; если счёт сбился, кнопка «Поправить…» задаёт, какая тема видна на самом деле.
+The device does not report which theme is on the screen and only knows "next" and "previous".
+The program counts the steps itself; if the count is off, the «Поправить…» ("Correct…") button sets which theme is
+actually visible.
 
-## Программа ASUS
+## The ASUS app
 
-Если «Prime LC ARGB LCD» тоже запущена, обе программы шлют данные и экран показывает то одно, то другое —
-окно об этом предупреждает. Программа ASUS запускается задачей планировщика «Prime LC ARGB LCD_BootStart»
-с повышенными правами. Остановить её и выключить её автозапуск (это нужно от администратора):
+If "Prime LC ARGB LCD" is running too, both programs send data and the screen flips between them; the window warns
+about this. The ASUS app is started by the elevated Task Scheduler task "Prime LC ARGB LCD_BootStart". To stop it and
+disable its autostart (requires administrator):
 
 ```powershell
 Stop-ScheduledTask -TaskName 'Prime LC ARGB LCD_BootStart'
@@ -93,20 +100,21 @@ Disable-ScheduledTask -TaskName 'Prime LC ARGB LCD_BootStart'
 
 ## HTTP API
 
-Включается в окне, слушает только `127.0.0.1` (порт по умолчанию 47371). Каждый запрос, кроме `/api/health`,
-требует ключ: `Authorization: Bearer <ключ>` или `X-Api-Key`. Ключи создаются в окне («Ключи…»), хранятся как SHA-256.
+Enabled in the window, listens on `127.0.0.1` only (default port 47371). Every request except `/api/health` needs a key:
+`Authorization: Bearer <key>` or `X-Api-Key`. Keys are created in the window («Ключи…», "Keys…") and stored as SHA-256.
 
-| Запрос | Тело | Что делает |
+| Request | Body | What it does |
 |---|---|---|
-| `GET /api/health` | — | без ключа, `{"ok":true}` |
-| `GET /api/status` | — | подключение, экран, тема, источник, последние показания CPU и GPU |
-| `POST /api/screen` | `{"on": true}` | включить или погасить экран |
-| `POST /api/theme` | `{"theme": 0..2}`, `{"step": "next"}` / `"prev"`, `{"sync": 0..2}` | выбрать тему, шагнуть, поправить счёт без команды устройству |
-| `POST /api/source` | `{"source": "cpu"\|"gpu"\|"alternate"\|"manual", "alternateSeconds": 5}` | что показывать |
-| `POST /api/manual` | `{"temp": "45.128", "load": 30, "mhz": 4800, "label": "cpu"\|"gpu"}` | показать свои числа; любое поле можно опустить; включает режим `manual` |
-| `POST /api/sending` | `{"enabled": false}` | остановить или возобновить отправку данных |
+| `GET /api/health` | — | no key, `{"ok":true}` |
+| `GET /api/status` | — | connection, screen, theme, source, latest CPU and GPU readings |
+| `POST /api/screen` | `{"on": true}` | turn the screen on or off |
+| `POST /api/theme` | `{"theme": 0..2}`, `{"step": "next"}` / `"prev"`, `{"sync": 0..2}` | pick a theme, step, correct the count without sending a command |
+| `POST /api/source` | `{"source": "cpu"\|"gpu"\|"alternate"\|"manual", "alternateSeconds": 5}` | what to show |
+| `POST /api/manual` | `{"temp": "45.128", "load": 30, "mhz": 4800, "label": "cpu"\|"gpu"}` | show custom numbers; any field may be omitted; switches to `manual` |
+| `POST /api/sending` | `{"enabled": false}` | stop or resume sending data |
 
-Команды экрана и темы — не больше 5 за 2 секунды, иначе ответ 429: мигать экраном через API нельзя.
+Screen and theme commands are limited to 5 per 2 seconds, otherwise the answer is 429: the API cannot be used to
+flash the screen.
 
 ```powershell
 $h = @{ Authorization = 'Bearer wl_…' }
