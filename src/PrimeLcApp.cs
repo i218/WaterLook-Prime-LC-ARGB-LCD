@@ -1,0 +1,682 @@
+// PrimeLC: окно + иконка в трее для экрана водянки ASUS Prime LC ARGB LCD.
+// C# 5, WinForms, AnyCPU. Настройки хранятся в settings.json рядом с exe.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Reflection;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+namespace PrimeLC
+{
+    // ===================================================================== настройки
+    public class AppSettings
+    {
+        // Версия формата settings.json. Новое поле с умолчанием версии не требует: при загрузке
+        // недостающие поля берут значение из инициализатора и сразу дописываются в файл.
+        // Версию поднимают, когда существующие настройки надо преобразовать, и добавляют шаг в Migrate.
+        public const int CurrentVersion = 1;
+
+        public int SettingsVersion = CurrentVersion;
+        public bool TrayEnabled = true;
+        public bool StartWithWindows = false;
+        public bool SendData = true;          // слать температуру, загрузку и частоту раз в секунду
+        public string Source = "Cpu";         // Cpu, Gpu, Alternate
+        public int AlternateSeconds = 5;
+        public bool ScreenOn = true;
+        public int Theme = 0;                 // какая тема, по счёту программы, сейчас на экране (0..2)
+        public bool OffOnLock = true;
+        public bool OffOnSleep = true;
+        public string CpuTempSource = "";     // «ec:0xNN» или «hwm:B:0xNN» — регистр ASUS WMI
+        public bool ApiEnabled = false;       // локальный HTTP API на 127.0.0.1
+        public int ApiPort = 47371;
+        public List<ApiKeyData> ApiKeys = new List<ApiKeyData>();
+
+        // не public — в JSON не попадают
+        string filePath = DefaultPath;
+        bool saveDisabled;
+        readonly object saveLock = new object();
+
+        public static string DefaultPath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.json"); }
+        }
+
+        public SourceMode GetSource()
+        {
+            SourceMode m;
+            return Enum.TryParse(Source, true, out m) ? m : SourceMode.Cpu;
+        }
+
+        public static AppSettings Load()
+        {
+            string warning;
+            AppSettings s = Load(DefaultPath, out warning);
+            if (warning != null) MessageBox.Show(warning, "PrimeLC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return s;
+        }
+
+        /// <summary>
+        /// Загрузка с проверкой версии и полей. Повреждённый файл не перезаписывается: он
+        /// переименовывается в settings.json.broken-*, а программа стартует с умолчаниями.
+        /// Перед миграцией делается копия settings.json.v{N}.bak.
+        /// </summary>
+        public static AppSettings Load(string path, out string warning)
+        {
+            warning = null;
+            AppSettings s = null;
+            Dictionary<string, object> raw = null;
+            bool needSave = !File.Exists(path), blockSave = false;
+
+            if (!needSave)
+            {
+                try
+                {
+                    string text = File.ReadAllText(path, Encoding.UTF8);
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    raw = ser.DeserializeObject(text) as Dictionary<string, object>;
+                    if (raw == null) throw new FormatException("в файле нет JSON-объекта");
+                    s = ser.Deserialize<AppSettings>(text);
+                }
+                catch (Exception ex)
+                {
+                    s = null; raw = null;
+                    string reason = ShortError(ex);
+                    string bad = path + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    try
+                    {
+                        File.Move(path, bad);
+                        needSave = true;
+                        warning = string.Format("Файл настроек не читается: {0}\n\nОн сохранён как {1}, программа запущена с настройками по умолчанию. " +
+                            "Ключи API можно перенести из этой копии.", reason, Path.GetFileName(bad));
+                    }
+                    catch (Exception mv)
+                    {
+                        blockSave = true;   // не смогли отложить испорченный файл — не трогаем его вовсе
+                        warning = string.Format("Файл настроек не читается: {0}\n\nОтложить его в сторону не удалось ({1}), поэтому изменения настроек " +
+                            "в этом запуске сохраняться не будут.", reason, mv.Message);
+                    }
+                }
+            }
+
+            if (s == null) s = new AppSettings();
+            s.filePath = path;
+
+            if (raw != null)
+            {
+                int fileVersion = 0;
+                object v;
+                if (raw.TryGetValue("SettingsVersion", out v)) { try { fileVersion = Convert.ToInt32(v); } catch { } }
+
+                if (fileVersion != CurrentVersion)
+                {
+                    string bak = path + ".v" + fileVersion + ".bak";
+                    try { if (!File.Exists(bak)) File.Copy(path, bak); } catch { }
+                    if (fileVersion > CurrentVersion)
+                        warning = string.Format("Файл настроек записан более новой версией PrimeLC (формат {0}, эта программа знает {1}). " +
+                            "Параметры, которых эта версия не знает, при сохранении пропадут. Копия файла: {2}.",
+                            fileVersion, CurrentVersion, Path.GetFileName(bak));
+                    else
+                        s.Migrate(fileVersion, raw);
+                    needSave = true;
+                }
+
+                // новые настройки, которых ещё нет в файле, дописываем со значениями по умолчанию
+                foreach (FieldInfo f in typeof(AppSettings).GetFields(BindingFlags.Public | BindingFlags.Instance))
+                    if (!raw.ContainsKey(f.Name)) needSave = true;
+            }
+
+            s.Normalize();
+            s.SettingsVersion = CurrentVersion;
+            s.saveDisabled = blockSave;
+            if (needSave) s.Save();
+            return s;
+        }
+
+        static string ShortError(Exception ex)
+        {
+            string m = ex.Message ?? "";
+            System.Text.RegularExpressions.Match pos = System.Text.RegularExpressions.Regex.Match(m, @"^(.*?)\s*\((\d+)\):");
+            if (pos.Success) return pos.Groups[1].Value + " (символ " + pos.Groups[2].Value + ")";
+            return m.Length > 200 ? m.Substring(0, 200) + "…" : m;
+        }
+
+        /// <summary>Пошаговое обновление настроек из старого формата. raw — файл как есть.</summary>
+        void Migrate(int fromVersion, Dictionary<string, object> raw)
+        {
+            // первая версия формата — преобразовывать нечего
+            // if (fromVersion < 2) { ... }
+        }
+
+        void Normalize()
+        {
+            if (ApiKeys == null) ApiKeys = new List<ApiKeyData>();
+            ApiKeys.RemoveAll(delegate(ApiKeyData k) { return k == null || string.IsNullOrEmpty(k.Hash); });
+            if (ApiPort < 1024 || ApiPort > 65535) ApiPort = 47371;
+            AlternateSeconds = Math.Max(1, Math.Min(600, AlternateSeconds));
+            Theme = ((Theme % PrimeLcDevice.ThemeCount) + PrimeLcDevice.ThemeCount) % PrimeLcDevice.ThemeCount;
+            Source = GetSource().ToString();
+            if (CpuTempSource == null) CpuTempSource = "";
+        }
+
+        /// <summary>Запись через временный файл: при сбое посреди записи старый settings.json остаётся целым.</summary>
+        public void Save()
+        {
+            if (saveDisabled) return;
+            lock (saveLock)
+            {
+                string tmp = filePath + ".tmp";
+                try
+                {
+                    File.WriteAllText(tmp, PrettyJson(new JavaScriptSerializer().Serialize(this)), new UTF8Encoding(false));
+                    if (!File.Exists(filePath)) File.Move(tmp, filePath);
+                    else
+                    {
+                        try { File.Replace(tmp, filePath, null); }
+                        catch (IOException) { File.Copy(tmp, filePath, true); File.Delete(tmp); }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    MessageBox.Show("Не удалось сохранить настройки: " + ex.Message, "PrimeLC");
+                }
+            }
+        }
+
+        static string PrettyJson(string json)
+        {
+            StringBuilder sb = new StringBuilder();
+            int indent = 0; bool inStr = false;
+            for (int i = 0; i < json.Length; i++)
+            {
+                char ch = json[i];
+                if (ch == '"' && (i == 0 || json[i - 1] != '\\')) inStr = !inStr;
+                if (inStr) { sb.Append(ch); continue; }
+                switch (ch)
+                {
+                    case '{': case '[': sb.Append(ch).Append("\r\n").Append(new string(' ', ++indent * 2)); break;
+                    case '}': case ']': sb.Append("\r\n").Append(new string(' ', --indent * 2)).Append(ch); break;
+                    case ',': sb.Append(ch).Append("\r\n").Append(new string(' ', indent * 2)); break;
+                    case ':': sb.Append(": "); break;
+                    default: sb.Append(ch); break;
+                }
+            }
+            return sb.ToString();
+        }
+    }
+
+    // ===================================================================== автозапуск
+    static class Autostart
+    {
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string ValueName = "PrimeLCScreen";
+
+        static string Command { get { return "\"" + Application.ExecutablePath + "\" /tray"; } }
+
+        public static void Apply(bool enabled)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (enabled) { if (!string.Equals(k.GetValue(ValueName) as string, Command)) k.SetValue(ValueName, Command); }
+                    else if (k.GetValue(ValueName) != null) k.DeleteValue(ValueName, false);
+                }
+            }
+            catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message, "PrimeLC"); }
+        }
+    }
+
+    // ===================================================================== иконка
+    static class AppIcon
+    {
+        // круглый экран водянки: включён — синие цифры на чёрном, выключен — серый
+        public static Icon Create(bool on)
+        {
+            using (Bitmap bmp = new Bitmap(32, 32))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                using (SolidBrush rim = new SolidBrush(Color.FromArgb(255, 70, 70, 76)))
+                    g.FillEllipse(rim, 1, 1, 30, 30);
+                using (SolidBrush face = new SolidBrush(on ? Color.FromArgb(255, 12, 14, 22) : Color.FromArgb(255, 40, 40, 44)))
+                    g.FillEllipse(face, 4, 4, 24, 24);
+                if (on)
+                {
+                    using (Pen p = new Pen(Color.FromArgb(255, 70, 160, 255), 3f))
+                        g.DrawArc(p, 7, 7, 18, 18, 135, 200);
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 120, 200, 255)))
+                        g.FillRectangle(b, 12, 14, 8, 4);
+                }
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+    }
+
+    // ===================================================================== главное окно
+    public class MainForm : Form
+    {
+        readonly AppSettings settings;
+        readonly CoolerController ctl;
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+        readonly Icon iconOn = AppIcon.Create(true), iconOff = AppIcon.Create(false);
+        readonly ApiServer api;
+        readonly bool startHidden, isAdmin;
+
+        CheckBox chkScreen, chkSend, chkTray, chkAutostart, chkOffLock, chkOffSleep, chkApi;
+        ComboBox cmbTheme, cmbSource;
+        NumericUpDown numAlt, numPort;
+        TextBox txtTemp;
+        Label lblCpu, lblGpu, lblTemp, lblApi, lblStatus, lblWarn;
+        bool updatingUi, exiting;
+
+        static readonly SourceMode[] SourceOrder = { SourceMode.Cpu, SourceMode.Gpu, SourceMode.Alternate };
+        static readonly string[] SourceNames = { "Процессор", "Видеокарта", "По очереди" };
+
+        public MainForm(AppSettings s, bool startInTray)
+        {
+            settings = s;
+            ctl = new CoolerController(s);
+            ctl.Changed += delegate { try { if (IsHandleCreated && !IsDisposed) BeginInvoke((MethodInvoker)RefreshUi); } catch { } };
+            startHidden = startInTray;
+            isAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+            api = new ApiServer(new ApiHandler(ctl, delegate { try { BeginInvoke((MethodInvoker)SettingsToUi); } catch { } }).Handle);
+
+            Text = "PrimeLC — экран водянки ASUS Prime LC";
+            Icon = iconOn;
+            Font = new Font("Segoe UI", 9f);
+            AutoScaleMode = AutoScaleMode.Font;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+
+            BuildUi();
+            BuildTray();
+            SettingsToUi();
+
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        }
+
+        // ---------------- построение интерфейса ----------------
+        void BuildUi()
+        {
+            int y = 10;
+            GroupBox gScreen = Group("Экран", ref y, 86);
+            chkScreen = Check(gScreen, "Экран включён", 22);
+            chkScreen.Width = 140;
+            chkScreen.CheckedChanged += delegate { if (!updatingUi) ScreenCommand(ctl.SetScreen(chkScreen.Checked)); };
+            cmbTheme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 12, Top = 50, Width = 236 };
+            cmbTheme.Items.AddRange(PrimeLcDevice.ThemeNames);
+            cmbTheme.SelectedIndexChanged += delegate { if (!updatingUi) ScreenCommand(ctl.SelectTheme(cmbTheme.SelectedIndex)); };
+            gScreen.Controls.Add(cmbTheme);
+            Button prev = new Button { Text = "◀", Left = 254, Top = 49, Width = 34 };
+            prev.Click += delegate { ScreenCommand(ctl.StepTheme(false)); };
+            Button next = new Button { Text = "▶", Left = 292, Top = 49, Width = 34 };
+            next.Click += delegate { ScreenCommand(ctl.StepTheme(true)); };
+            Button fix = new Button { Text = "Поправить…", Left = 330, Top = 49, Width = 82 };
+            fix.Click += delegate { FixTheme(); };
+            gScreen.Controls.AddRange(new Control[] { prev, next, fix });
+            new ToolTip().SetToolTip(fix, "Устройство не сообщает тему. Если на экране другая тема, чем в списке, укажите, какая.");
+
+            GroupBox gData = Group("Данные на экране", ref y, 124);
+            chkSend = Check(gData, "Отправлять раз в секунду:", 22);
+            chkSend.Width = 180;
+            cmbSource = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 196, Top = 20, Width = 110 };
+            cmbSource.Items.AddRange(SourceNames);
+            gData.Controls.Add(cmbSource);
+            gData.Controls.Add(new Label { Text = "смена, с:", Left = 312, Top = 24, Width = 58 });
+            numAlt = new NumericUpDown { Left = 370, Top = 21, Width = 42, Minimum = 1, Maximum = 600 };
+            gData.Controls.Add(numAlt);
+            lblCpu = new Label { Left = 12, Top = 52, Width = 400, Font = new Font("Consolas", 9f) };
+            lblGpu = new Label { Left = 12, Top = 72, Width = 400, Font = new Font("Consolas", 9f) };
+            lblWarn = new Label { Left = 12, Top = 96, Width = 400, Height = 20, ForeColor = Color.Firebrick };
+            gData.Controls.AddRange(new Control[] { lblCpu, lblGpu, lblWarn });
+
+            GroupBox gTemp = Group("Температура процессора (ASUS WMI)", ref y, 78);
+            gTemp.Controls.Add(new Label { Text = "Регистр:", Left = 12, Top = 26, Width = 60 });
+            txtTemp = new TextBox { Left = 74, Top = 22, Width = 150 };
+            gTemp.Controls.Add(txtTemp);
+            Button apply = new Button { Text = "Применить", Left = 232, Top = 21, Width = 90 };
+            apply.Click += delegate { settings.CpuTempSource = txtTemp.Text.Trim(); ctl.SettingsChanged(); };
+            gTemp.Controls.Add(apply);
+            lblTemp = new Label { Left = 12, Top = 52, Width = 400, ForeColor = SystemColors.GrayText };
+            gTemp.Controls.Add(lblTemp);
+            new ToolTip().SetToolTip(txtTemp, "ec:0xNN — байт EC (RDEC), hwm:B:0xNN — байт аппаратного монитора (RHWM). Нужны права администратора.");
+
+            GroupBox gSet = Group("Настройки", ref y, 116);
+            chkTray = Check(gSet, "Иконка в трее (крестик сворачивает в трей)", 22);
+            chkAutostart = Check(gSet, "Запускать вместе с Windows", 44);
+            chkOffLock = Check(gSet, "Гасить экран при блокировке ПК", 66);
+            chkOffSleep = Check(gSet, "Гасить экран при сне ПК", 88);
+
+            GroupBox gApi = Group("API", ref y, 78);
+            chkApi = Check(gApi, "Локальный API: http://127.0.0.1:", 22);
+            chkApi.Width = 200;
+            numPort = new NumericUpDown { Left = 214, Top = 22, Width = 70, Minimum = 1024, Maximum = 65535 };
+            gApi.Controls.Add(numPort);
+            Button btnKeys = new Button { Text = "Ключи…", Left = 312, Top = 21, Width = 100 };
+            btnKeys.Click += delegate { using (KeysForm f = new KeysForm(settings, delegate { UpdateApi(); })) f.ShowDialog(this); };
+            gApi.Controls.Add(btnKeys);
+            lblApi = new Label { Left = 12, Top = 52, Width = 400, ForeColor = SystemColors.GrayText };
+            gApi.Controls.Add(lblApi);
+
+            lblStatus = new Label { Left = 10, Top = y + 2, Width = 420, Height = 36, ForeColor = SystemColors.GrayText };
+            Controls.Add(lblStatus);
+            ClientSize = new Size(440, y + 42);
+
+            EventHandler onSet = delegate { OnSettingsUi(); };
+            foreach (CheckBox c in new[] { chkSend, chkTray, chkAutostart, chkOffLock, chkOffSleep, chkApi }) c.CheckedChanged += onSet;
+            cmbSource.SelectedIndexChanged += onSet;
+            numAlt.ValueChanged += onSet;
+            numPort.ValueChanged += onSet;
+        }
+
+        GroupBox Group(string title, ref int y, int h)
+        {
+            GroupBox g = new GroupBox { Text = title, Left = 10, Top = y, Width = 420, Height = h };
+            Controls.Add(g);
+            y += h + 8;
+            return g;
+        }
+        static CheckBox Check(Control parent, string text, int top)
+        {
+            CheckBox c = new CheckBox { Text = text, Left = 12, Top = top, Width = 396 };
+            parent.Controls.Add(c);
+            return c;
+        }
+
+        void BuildTray()
+        {
+            tray.Text = "PrimeLC";
+            tray.Icon = iconOn;
+            tray.ContextMenuStrip = trayMenu;
+            tray.MouseClick += delegate(object o, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowMain(); };
+            trayMenu.Opening += delegate { RebuildTrayMenu(); };
+            tray.Visible = settings.TrayEnabled;
+            RebuildTrayMenu();
+        }
+
+        void RebuildTrayMenu()
+        {
+            trayMenu.Items.Clear();
+            ToolStripMenuItem open = new ToolStripMenuItem("Открыть", null, delegate { ShowMain(); });
+            open.Font = new Font(open.Font, FontStyle.Bold);
+            trayMenu.Items.Add(open);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(new ToolStripMenuItem(settings.ScreenOn ? "Погасить экран" : "Включить экран", null,
+                delegate { ScreenCommand(ctl.SetScreen(!settings.ScreenOn)); }) { Enabled = ctl.Connected });
+            ToolStripMenuItem themes = new ToolStripMenuItem("Тема") { Enabled = ctl.Connected };
+            for (int i = 0; i < PrimeLcDevice.ThemeCount; i++)
+            {
+                int ii = i;
+                themes.DropDownItems.Add(new ToolStripMenuItem(PrimeLcDevice.ThemeNames[i], null, delegate { ScreenCommand(ctl.SelectTheme(ii)); }) { Checked = settings.Theme == i });
+            }
+            trayMenu.Items.Add(themes);
+            ToolStripMenuItem src = new ToolStripMenuItem("Показывать");
+            for (int i = 0; i < SourceOrder.Length; i++)
+            {
+                int ii = i;
+                src.DropDownItems.Add(new ToolStripMenuItem(SourceNames[i], null, delegate { cmbSource.SelectedIndex = ii; }) { Checked = settings.GetSource() == SourceOrder[i] });
+            }
+            trayMenu.Items.Add(src);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(new ToolStripMenuItem("Гасить при блокировке", null, delegate { chkOffLock.Checked = !chkOffLock.Checked; }) { Checked = settings.OffOnLock });
+            trayMenu.Items.Add(new ToolStripMenuItem("Гасить при сне", null, delegate { chkOffSleep.Checked = !chkOffSleep.Checked; }) { Checked = settings.OffOnSleep });
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(new ToolStripMenuItem("Выход", null, delegate { ExitApp(); }));
+        }
+
+        // ---------------- жизненный цикл ----------------
+        protected override void SetVisibleCore(bool value)
+        {
+            if (startHidden && !IsHandleCreated && settings.TrayEnabled)
+            {
+                CreateHandle();
+                value = false;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            BeginInvoke((MethodInvoker)delegate
+            {
+                if (settings.StartWithWindows) Autostart.Apply(true);   // обновить путь, если exe переместили
+                ctl.Start();
+                UpdateApi();
+                if (startHidden && !settings.TrayEnabled) WindowState = FormWindowState.Minimized;
+            });
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!exiting && settings.TrayEnabled && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            api.Stop();
+            ctl.Dispose();
+            tray.Visible = false;
+            tray.Dispose();
+            base.OnFormClosed(e);
+        }
+
+        public void ShowMain()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+
+        void ExitApp()
+        {
+            exiting = true;
+            Close();
+        }
+
+        // ---------------- системные события ----------------
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock) ThreadPool.QueueUserWorkItem(delegate { ctl.OnSessionLock(); });
+            else if (e.Reason == SessionSwitchReason.SessionUnlock) ThreadPool.QueueUserWorkItem(delegate { ctl.OnSessionUnlock(); });
+        }
+
+        void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            // Suspend выполняем синхронно: после возврата из обработчика система может уснуть
+            if (e.Mode == PowerModes.Suspend) ctl.OnSuspend();
+            else if (e.Mode == PowerModes.Resume) ThreadPool.QueueUserWorkItem(delegate { ctl.OnResume(); });
+        }
+
+        // ---------------- синхронизация ----------------
+        void SettingsToUi()
+        {
+            updatingUi = true;
+            try
+            {
+                chkScreen.Checked = settings.ScreenOn;
+                cmbTheme.SelectedIndex = settings.Theme;
+                chkSend.Checked = settings.SendData;
+                cmbSource.SelectedIndex = Array.IndexOf(SourceOrder, settings.GetSource());
+                numAlt.Value = settings.AlternateSeconds;
+                numAlt.Enabled = settings.GetSource() == SourceMode.Alternate;
+                if (!txtTemp.Focused) txtTemp.Text = settings.CpuTempSource;
+                chkTray.Checked = settings.TrayEnabled;
+                chkAutostart.Checked = settings.StartWithWindows;
+                chkOffLock.Checked = settings.OffOnLock;
+                chkOffSleep.Checked = settings.OffOnSleep;
+                chkApi.Checked = settings.ApiEnabled;
+                numPort.Value = settings.ApiPort;
+            }
+            finally { updatingUi = false; }
+        }
+
+        void RefreshUi()
+        {
+            if (IsDisposed) return;
+            if (chkScreen.Checked != settings.ScreenOn || cmbTheme.SelectedIndex != settings.Theme) SettingsToUi();
+
+            string shown = ctl.LastSentAt == DateTime.MinValue || !settings.SendData ? "  " : (ctl.LastSent == ScreenSource.Cpu ? "▶ " : "  ");
+            lblCpu.Text = shown + "CPU  " + Fmt(ctl.LastCpu) + (ctl.CpuError != "" ? "  " + ctl.CpuError : "");
+            string gshown = ctl.LastSentAt != DateTime.MinValue && settings.SendData && ctl.LastSent == ScreenSource.Gpu ? "▶ " : "  ";
+            lblGpu.Text = gshown + "GPU  " + (ctl.GpuName != "" ? Fmt(ctl.LastGpu) : ctl.GpuError);
+
+            lblWarn.Text = ctl.PrimeLcRunning ? "Запущена программа ASUS Prime LC: она тоже шлёт данные на экран." : "";
+
+            string terr = ctl.CpuTempError;
+            if (string.IsNullOrEmpty(settings.CpuTempSource))
+                lblTemp.Text = "Не задан: на экране 0 °C." + (isAdmin ? "" : " Для чтения нужны права администратора.");
+            else if (!string.IsNullOrEmpty(terr)) lblTemp.Text = terr;
+            else lblTemp.Text = "Читается: " + (ctl.LastCpu.Temp.HasValue ? ctl.LastCpu.Temp.Value.ToString("0") + " °C" : "—");
+
+            lblStatus.Text = ctl.Status;
+            bool lit = ctl.Connected && settings.ScreenOn && !ctl.IsAutoOff;
+            tray.Icon = lit ? iconOn : iconOff;
+            string t = !ctl.Connected ? "PrimeLC — экран не найден"
+                : ctl.IsAutoOff ? "PrimeLC — погашен (блокировка/сон)"
+                : !settings.ScreenOn ? "PrimeLC — экран выключен"
+                : "PrimeLC — CPU " + Short(ctl.LastCpu) + (ctl.GpuName != "" ? ", GPU " + Short(ctl.LastGpu) : "");
+            tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
+        }
+
+        static string Fmt(Reading r)
+        {
+            return string.Format("{0,7}  {1,7}  {2,9}",
+                r.Temp.HasValue ? r.Temp.Value.ToString("0.0") + " °C" : "— °C",
+                r.Load.HasValue ? r.Load.Value.ToString("0.0") + " %" : "— %",
+                r.Mhz.HasValue ? r.Mhz.Value + " МГц" : "— МГц");
+        }
+
+        static string Short(Reading r)
+        {
+            return (r.Temp.HasValue ? r.Temp.Value.ToString("0") + "°" : "—") + " " + (r.Load.HasValue ? r.Load.Value.ToString("0") + "%" : "");
+        }
+
+        void ScreenCommand(bool? result)
+        {
+            if (result == false) lblStatus.Text = "Слишком часто: не больше 5 команд экрана за 2 секунды";
+            SettingsToUi();
+            RefreshUi();
+        }
+
+        void FixTheme()
+        {
+            using (Form f = new Form { Text = "Какая тема на экране?", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+                                       ClientSize = new Size(320, 120), MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Font = Font })
+            {
+                Label l = new Label { Text = "Выберите тему, которую сейчас видно на экране. Команд устройству не будет.", Left = 10, Top = 8, Width = 300, Height = 34 };
+                ComboBox cb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 10, Top = 46, Width = 300 };
+                cb.Items.AddRange(PrimeLcDevice.ThemeNames);
+                cb.SelectedIndex = settings.Theme;
+                Button ok = new Button { Text = "OK", Left = 150, Top = 84, Width = 75, DialogResult = DialogResult.OK };
+                Button cancel = new Button { Text = "Отмена", Left = 235, Top = 84, Width = 75, DialogResult = DialogResult.Cancel };
+                f.Controls.AddRange(new Control[] { l, cb, ok, cancel });
+                f.AcceptButton = ok; f.CancelButton = cancel;
+                if (f.ShowDialog(this) == DialogResult.OK) ctl.SyncTheme(cb.SelectedIndex);
+            }
+        }
+
+        void OnSettingsUi()
+        {
+            if (updatingUi) return;
+            bool autostartChanged = settings.StartWithWindows != chkAutostart.Checked;
+            settings.SendData = chkSend.Checked;
+            if (cmbSource.SelectedIndex >= 0) settings.Source = SourceOrder[cmbSource.SelectedIndex].ToString();
+            settings.AlternateSeconds = (int)numAlt.Value;
+            numAlt.Enabled = settings.GetSource() == SourceMode.Alternate;
+            settings.TrayEnabled = chkTray.Checked;
+            settings.StartWithWindows = chkAutostart.Checked;
+            settings.OffOnLock = chkOffLock.Checked;
+            settings.OffOnSleep = chkOffSleep.Checked;
+            settings.ApiEnabled = chkApi.Checked;
+            settings.ApiPort = (int)numPort.Value;
+            tray.Visible = settings.TrayEnabled;
+            if (autostartChanged) Autostart.Apply(settings.StartWithWindows);
+            ThreadPool.QueueUserWorkItem(delegate { ctl.SettingsChanged(); });
+            UpdateApi();
+        }
+
+        void UpdateApi()
+        {
+            api.SetKeys(settings.ApiKeys);
+            if (!settings.ApiEnabled)
+            {
+                api.Stop();
+                lblApi.Text = "API выключен";
+            }
+            else
+            {
+                if (!api.Running || api.Port != settings.ApiPort) api.Start(settings.ApiPort);
+                if (!api.Running) lblApi.Text = "Не удалось запустить API: " + api.LastError;
+                else if (settings.ApiKeys.Count == 0) lblApi.Text = "API работает, но ключей нет: все запросы отклоняются";
+                else lblApi.Text = string.Format("Работает: http://127.0.0.1:{0}/api · ключей: {1}", api.Port, settings.ApiKeys.Count);
+            }
+        }
+    }
+
+    // ===================================================================== точка входа
+    static class Program
+    {
+        const string MutexName = @"Local\PrimeLCScreen.SingleInstance";
+        const string ShowEventName = @"Local\PrimeLCScreen.Show";
+
+        [STAThread]
+        static void Main(string[] args)
+        {
+            bool startInTray = false;
+            foreach (string a in args)
+                if (a.Equals("/tray", StringComparison.OrdinalIgnoreCase) || a.Equals("--tray", StringComparison.OrdinalIgnoreCase)) startInTray = true;
+
+            bool created;
+            using (Mutex mutex = new Mutex(true, MutexName, out created))
+            {
+                if (!created)
+                {
+                    try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting(ShowEventName)) ev.Set(); } catch { }
+                    return;
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+
+                AppSettings settings = AppSettings.Load();
+                MainForm form = new MainForm(settings, startInTray);
+
+                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName))
+                {
+                    Thread listener = new Thread(delegate()
+                    {
+                        while (showEvent.WaitOne())
+                        {
+                            try { form.BeginInvoke((MethodInvoker)form.ShowMain); } catch { return; }
+                        }
+                    });
+                    listener.IsBackground = true;
+                    listener.Start();
+                    Application.Run(form);
+                }
+            }
+        }
+    }
+}

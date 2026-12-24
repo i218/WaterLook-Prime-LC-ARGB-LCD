@@ -1,0 +1,293 @@
+// Логика программы без окна: раз в секунду читает датчики и шлёт их на экран, гасит экран
+// при блокировке и сне, переключает темы. Методы можно звать из любого потока. C# 5.
+using System;
+using System.Diagnostics;
+using System.Threading;
+
+namespace PrimeLC
+{
+    public enum SourceMode { Cpu, Gpu, Alternate }
+
+    public class CoolerController : IDisposable
+    {
+        readonly AppSettings settings;
+        readonly object sync = new object();
+        readonly Timer timer;
+        PrimeLcDevice dev;
+        CpuCounters cpu;
+        NvidiaGpu gpu;
+        AsusWmiTemp cpuTemp;
+        string cpuTempSpec, cpuTempParseError;
+
+        bool locked, suspended, autoOff, disposed;
+        int tick;
+        DateTime nextConnect = DateTime.MinValue;
+        // защита от мигания: не больше ThemeBurst команд экрана/темы за ThemeWindowMs
+        const int ThemeBurst = 5, ThemeWindowMs = 2000;
+        readonly DateTime[] themeTimes = new DateTime[ThemeBurst];
+        int themeTimesPos;
+
+        public event EventHandler Changed;
+        public string Status = "Запуск…";
+        public Reading LastCpu = new Reading(), LastGpu = new Reading();
+        public ScreenSource LastSent = ScreenSource.Cpu;
+        public DateTime LastSentAt = DateTime.MinValue;
+        public bool PrimeLcRunning;
+
+        public CoolerController(AppSettings s)
+        {
+            settings = s;
+            timer = new Timer(delegate { OnTick(); }, null, Timeout.Infinite, Timeout.Infinite);
+        }
+
+        public AppSettings Settings { get { return settings; } }
+        public bool Connected { get { return dev != null; } }
+        public bool IsAutoOff { get { return autoOff; } }
+        public string CpuTempError { get { lock (sync) return cpuTempParseError ?? (cpuTemp == null ? "не задан" : cpuTemp.Error); } }
+        public string GpuName { get { return gpu != null && gpu.Available ? gpu.Name : ""; } }
+        public string GpuError { get { return gpu == null ? "" : gpu.Error; } }
+        public string CpuError { get { return cpu == null ? "" : cpu.Error; } }
+
+        public void Start()
+        {
+            lock (sync)
+            {
+                cpu = new CpuCounters();
+                gpu = new NvidiaGpu();
+            }
+            timer.Change(0, 1000);
+        }
+
+        void Raise() { EventHandler h = Changed; if (h != null) h(this, EventArgs.Empty); }
+
+        // ---------------- подключение ----------------
+        void Drop()
+        {
+            if (dev == null) return;
+            try { dev.Dispose(); } catch { }
+            dev = null;
+        }
+
+        bool EnsureDevice()
+        {
+            if (dev != null) return true;
+            if (DateTime.UtcNow < nextConnect) return false;
+            nextConnect = DateTime.UtcNow.AddSeconds(2);
+            try { dev = PrimeLcDevice.Find(); }
+            catch (Exception ex) { dev = null; Status = "Ошибка поиска экрана: " + ex.Message; return false; }
+            if (dev == null) { Status = "Экран водянки не найден, ищу…"; return false; }
+            Status = "Подключено: " + dev.Product;
+            ApplyScreenLocked();   // после переподключения (сон, перезагрузка устройства) вернуть нужное состояние экрана
+            return dev != null;
+        }
+
+        /// <summary>Выполнить команду; при ошибке закрыть дескриптор, чтобы переподключиться.</summary>
+        bool Do(Func<PrimeLcDevice, bool> f, string what)
+        {
+            if (!EnsureDevice()) return false;
+            try
+            {
+                if (f(dev)) return true;
+                Status = what + ": устройство не подтвердило команду";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Status = what + ": " + ex.Message;
+                Drop();
+                return false;
+            }
+        }
+
+        // ---------------- цикл раз в секунду ----------------
+        void OnTick()
+        {
+            if (!Monitor.TryEnter(sync)) return;   // предыдущий шаг ещё идёт
+            try
+            {
+                if (disposed) return;
+                tick++;
+                if (tick % 5 == 1) PrimeLcRunning = Process.GetProcessesByName("Prime LC ARGB LCD").Length > 0;
+
+                UpdateCpuTempSource();
+                Reading c = new Reading(), g = new Reading();
+                cpu.Read(c);
+                if (cpuTemp != null) c.Temp = cpuTemp.Read();
+                gpu.Read(g);
+                LastCpu = c; LastGpu = g;
+
+                if (suspended) return;
+                if (!EnsureDevice()) return;
+                if (!settings.SendData) return;
+
+                ScreenSource src = PickSource();
+                Reading r = src == ScreenSource.Cpu ? c : g;
+                if (Do(delegate(PrimeLcDevice d) { return d.SendMetrics(src, r.Temp ?? 0, r.Load ?? 0, r.Mhz ?? 0); }, "Данные"))
+                {
+                    LastSent = src;
+                    LastSentAt = DateTime.Now;
+                    if (Status.StartsWith("Данные") || Status.StartsWith("Подключено")) Status = "Подключено: " + dev.Product;
+                }
+            }
+            catch (Exception ex) { Status = "Ошибка: " + ex.Message; }
+            finally
+            {
+                Monitor.Exit(sync);
+                Raise();
+            }
+        }
+
+        ScreenSource PickSource()
+        {
+            SourceMode m = settings.GetSource();
+            if (m == SourceMode.Gpu && gpu.Available) return ScreenSource.Gpu;
+            if (m == SourceMode.Alternate && gpu.Available)
+            {
+                int period = Math.Max(1, settings.AlternateSeconds);
+                return (tick / period) % 2 == 0 ? ScreenSource.Cpu : ScreenSource.Gpu;
+            }
+            return ScreenSource.Cpu;
+        }
+
+        void UpdateCpuTempSource()
+        {
+            string spec = settings.CpuTempSource ?? "";
+            if (spec == cpuTempSpec) return;
+            cpuTempSpec = spec;
+            cpuTemp = AsusWmiTemp.Parse(spec, out cpuTempParseError);
+        }
+
+        // ---------------- экран ----------------
+        bool ScreenShouldBeOn { get { return settings.ScreenOn && !autoOff; } }
+
+        void ApplyScreenLocked()
+        {
+            bool on = ScreenShouldBeOn;
+            if (dev == null) return;
+            try { if (!dev.SetScreen(on)) Status = "Экран: устройство не подтвердило команду"; }
+            catch (Exception ex) { Status = "Экран: " + ex.Message; Drop(); }
+        }
+
+        bool ThemeRateOk()
+        {
+            DateTime now = DateTime.UtcNow, oldest = themeTimes[themeTimesPos];
+            if (oldest != DateTime.MinValue && (now - oldest).TotalMilliseconds < ThemeWindowMs) return false;
+            themeTimes[themeTimesPos] = now;
+            themeTimesPos = (themeTimesPos + 1) % ThemeBurst;
+            return true;
+        }
+
+        /// <summary>Включить или погасить экран вручную. null — устройство недоступно, false — слишком часто.</summary>
+        public bool? SetScreen(bool on)
+        {
+            bool? res;
+            lock (sync)
+            {
+                if (!ThemeRateOk()) return false;
+                settings.ScreenOn = on;
+                settings.Save();
+                res = autoOff || Do(delegate(PrimeLcDevice d) { return d.SetScreen(on); }, "Экран") ? (bool?)true : null;
+            }
+            Raise();
+            return res;
+        }
+
+        /// <summary>Шаг темы вперёд или назад. Включает экран.</summary>
+        public bool? StepTheme(bool next)
+        {
+            bool? res;
+            lock (sync)
+            {
+                if (!ThemeRateOk()) return false;
+                res = StepThemeLocked(next) ? (bool?)true : null;
+            }
+            Raise();
+            return res;
+        }
+
+        bool StepThemeLocked(bool next)
+        {
+            if (!Do(delegate(PrimeLcDevice d) { return d.StepTheme(next); }, "Тема")) return false;
+            settings.Theme = (settings.Theme + (next ? 1 : PrimeLcDevice.ThemeCount - 1)) % PrimeLcDevice.ThemeCount;
+            settings.ScreenOn = true;   // команда темы зажигает экран
+            settings.Save();
+            if (autoOff) ApplyScreenLocked();   // заблокировано — сразу погасить обратно
+            return true;
+        }
+
+        /// <summary>Выбрать тему по номеру: шагами от той, что программа считает текущей.</summary>
+        public bool? SelectTheme(int theme)
+        {
+            bool? res = true;
+            lock (sync)
+            {
+                theme = ((theme % PrimeLcDevice.ThemeCount) + PrimeLcDevice.ThemeCount) % PrimeLcDevice.ThemeCount;
+                int diff = (theme - settings.Theme + PrimeLcDevice.ThemeCount) % PrimeLcDevice.ThemeCount;
+                if (diff != 0)
+                {
+                    if (!ThemeRateOk()) return false;
+                    // 1 — шаг вперёд, 2 — шаг назад (тем три)
+                    res = StepThemeLocked(diff == 1) ? (bool?)true : null;
+                }
+            }
+            Raise();
+            return res;
+        }
+
+        /// <summary>Поправить счётчик темы без команд устройству: на экране на самом деле тема theme.</summary>
+        public void SyncTheme(int theme)
+        {
+            lock (sync)
+            {
+                settings.Theme = ((theme % PrimeLcDevice.ThemeCount) + PrimeLcDevice.ThemeCount) % PrimeLcDevice.ThemeCount;
+                settings.Save();
+            }
+            Raise();
+        }
+
+        public void SettingsChanged()
+        {
+            lock (sync) { settings.Save(); Evaluate(); }
+            Raise();
+        }
+
+        // ---------------- блокировка и сон ----------------
+        public void OnSessionLock() { lock (sync) { locked = true; Evaluate(); } Raise(); }
+        public void OnSessionUnlock() { lock (sync) { locked = false; Evaluate(); } Raise(); }
+        public void OnSuspend() { lock (sync) { suspended = true; Evaluate(); } Raise(); }
+        public void OnResume()
+        {
+            lock (sync)
+            {
+                suspended = false;
+                Drop();   // после сна старый дескриптор недействителен
+                nextConnect = DateTime.MinValue;
+                Evaluate();
+            }
+            Raise();
+        }
+
+        void Evaluate()
+        {
+            bool off = (locked && settings.OffOnLock) || (suspended && settings.OffOnSleep);
+            if (off == autoOff) return;
+            autoOff = off;
+            if (dev != null || EnsureDevice()) ApplyScreenLocked();
+            if (off) Status = "Экран погашен автоматически (" + (suspended ? "сон" : "блокировка") + ")";
+            else if (dev != null) Status = "Подключено: " + dev.Product;
+        }
+
+        public void Dispose()
+        {
+            timer.Change(Timeout.Infinite, Timeout.Infinite);
+            lock (sync)
+            {
+                disposed = true;
+                timer.Dispose();
+                Drop();
+                if (cpu != null) cpu.Dispose();
+                if (gpu != null) gpu.Dispose();
+            }
+        }
+    }
+}
