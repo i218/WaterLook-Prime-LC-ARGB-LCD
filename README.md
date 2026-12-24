@@ -120,3 +120,9 @@ flash the screen.
 $h = @{ Authorization = 'Bearer wl_…' }
 Invoke-RestMethod http://127.0.0.1:47371/api/theme -Method Post -Headers $h -ContentType application/json -Body '{"step":"next"}'
 ```
+
+## License
+
+[BSD 3-Clause](LICENSE). The bundled PawnIO module `third_party/PawnIO.Modules/AMDFamily17.bin` keeps its own
+license, LGPL-2.1-or-later ([COPYING](third_party/PawnIO.Modules/COPYING)); the PawnIO driver is not part of this project.
+ASUS and Prime are trademarks of ASUSTeK Computer Inc.; this project is not affiliated with or endorsed by ASUS.
