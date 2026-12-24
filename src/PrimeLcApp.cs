@@ -27,8 +27,12 @@ namespace PrimeLC
         public bool TrayEnabled = true;
         public bool StartWithWindows = false;
         public bool SendData = true;          // слать температуру, загрузку и частоту раз в секунду
-        public string Source = "Cpu";         // Cpu, Gpu, Alternate
+        public string Source = "Cpu";         // Cpu, Gpu, Alternate, Manual
         public int AlternateSeconds = 5;
+        public string ManualLabel = "Cpu";    // Manual: подпись на экране — Cpu или Gpu
+        public double ManualTemp = 40;        // Manual: температура, 0..255.9
+        public double ManualLoad = 0;         // Manual: загрузка, 0..100
+        public int ManualMhz = 0;             // Manual: частота, 0..65535
         public bool ScreenOn = true;
         public int Theme = 0;                 // какая тема, по счёту программы, сейчас на экране (0..2)
         public bool OffOnLock = true;
@@ -162,6 +166,10 @@ namespace PrimeLC
             AlternateSeconds = Math.Max(1, Math.Min(600, AlternateSeconds));
             Theme = ((Theme % PrimeLcDevice.ThemeCount) + PrimeLcDevice.ThemeCount) % PrimeLcDevice.ThemeCount;
             Source = GetSource().ToString();
+            ManualLabel = ManualLabel == "Gpu" ? "Gpu" : "Cpu";
+            ManualTemp = Math.Round(Math.Max(0, Math.Min(255.9, ManualTemp)), 1);
+            ManualLoad = Math.Round(Math.Max(0, Math.Min(100, ManualLoad)), 1);
+            ManualMhz = Math.Max(0, Math.Min(65535, ManualMhz));
             if (CpuTempSource == null) CpuTempSource = "";
         }
 
@@ -273,14 +281,14 @@ namespace PrimeLC
         readonly bool startHidden, isAdmin;
 
         CheckBox chkScreen, chkSend, chkTray, chkAutostart, chkOffLock, chkOffSleep, chkApi;
-        ComboBox cmbTheme, cmbSource;
-        NumericUpDown numAlt, numPort;
+        ComboBox cmbTheme, cmbSource, cmbManLabel;
+        NumericUpDown numAlt, numPort, numManTemp, numManLoad, numManMhz;
         TextBox txtTemp;
         Label lblCpu, lblGpu, lblTemp, lblApi, lblStatus, lblWarn;
         bool updatingUi, exiting;
 
-        static readonly SourceMode[] SourceOrder = { SourceMode.Cpu, SourceMode.Gpu, SourceMode.Alternate };
-        static readonly string[] SourceNames = { "Процессор", "Видеокарта", "По очереди" };
+        static readonly SourceMode[] SourceOrder = { SourceMode.Cpu, SourceMode.Gpu, SourceMode.Alternate, SourceMode.Manual };
+        static readonly string[] SourceNames = { "Процессор", "Видеокарта", "По очереди", "Вручную" };
 
         public MainForm(AppSettings s, bool startInTray)
         {
@@ -328,7 +336,7 @@ namespace PrimeLC
             gScreen.Controls.AddRange(new Control[] { prev, next, fix });
             new ToolTip().SetToolTip(fix, "Устройство не сообщает тему. Если на экране другая тема, чем в списке, укажите, какая.");
 
-            GroupBox gData = Group("Данные на экране", ref y, 124);
+            GroupBox gData = Group("Данные на экране", ref y, 152);
             chkSend = Check(gData, "Отправлять раз в секунду:", 22);
             chkSend.Width = 180;
             cmbSource = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 196, Top = 20, Width = 110 };
@@ -337,9 +345,20 @@ namespace PrimeLC
             gData.Controls.Add(new Label { Text = "смена, с:", Left = 312, Top = 24, Width = 58 });
             numAlt = new NumericUpDown { Left = 370, Top = 21, Width = 42, Minimum = 1, Maximum = 600 };
             gData.Controls.Add(numAlt);
-            lblCpu = new Label { Left = 12, Top = 52, Width = 400, Font = new Font("Consolas", 9f) };
-            lblGpu = new Label { Left = 12, Top = 72, Width = 400, Font = new Font("Consolas", 9f) };
-            lblWarn = new Label { Left = 12, Top = 96, Width = 400, Height = 20, ForeColor = Color.Firebrick };
+            // ручной ввод: подпись и три числа, которые уйдут на экран в режиме «Вручную»
+            gData.Controls.Add(new Label { Text = "Вручную:", Left = 12, Top = 52, Width = 60 });
+            cmbManLabel = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 74, Top = 48, Width = 54 };
+            cmbManLabel.Items.AddRange(new object[] { "CPU", "GPU" });
+            numManTemp = new NumericUpDown { Left = 134, Top = 48, Width = 56, Minimum = 0, Maximum = 255.9m, DecimalPlaces = 1, Increment = 1 };
+            numManLoad = new NumericUpDown { Left = 216, Top = 48, Width = 56, Minimum = 0, Maximum = 100, DecimalPlaces = 1, Increment = 1 };
+            numManMhz = new NumericUpDown { Left = 292, Top = 48, Width = 64, Minimum = 0, Maximum = 65535, Increment = 100 };
+            gData.Controls.AddRange(new Control[] { cmbManLabel, numManTemp, numManLoad, numManMhz,
+                new Label { Text = "°C", Left = 192, Top = 52, Width = 22 },
+                new Label { Text = "%", Left = 274, Top = 52, Width = 16 },
+                new Label { Text = "МГц", Left = 358, Top = 52, Width = 40 } });
+            lblCpu = new Label { Left = 12, Top = 80, Width = 400, Font = new Font("Consolas", 9f) };
+            lblGpu = new Label { Left = 12, Top = 100, Width = 400, Font = new Font("Consolas", 9f) };
+            lblWarn = new Label { Left = 12, Top = 124, Width = 400, Height = 20, ForeColor = Color.Firebrick };
             gData.Controls.AddRange(new Control[] { lblCpu, lblGpu, lblWarn });
 
             GroupBox gTemp = Group("Температура процессора (ASUS WMI)", ref y, 78);
@@ -378,6 +397,12 @@ namespace PrimeLC
             foreach (CheckBox c in new[] { chkSend, chkTray, chkAutostart, chkOffLock, chkOffSleep, chkApi }) c.CheckedChanged += onSet;
             cmbSource.SelectedIndexChanged += onSet;
             numAlt.ValueChanged += onSet;
+            cmbManLabel.SelectedIndexChanged += onSet;
+            foreach (NumericUpDown n in new[] { numManTemp, numManLoad, numManMhz })
+            {
+                n.ValueChanged += onSet;
+                n.KeyUp += delegate { OnSettingsUi(); };   // число применяется по мере ввода, без Enter
+            }
             numPort.ValueChanged += onSet;
         }
 
@@ -521,6 +546,11 @@ namespace PrimeLC
                 cmbSource.SelectedIndex = Array.IndexOf(SourceOrder, settings.GetSource());
                 numAlt.Value = settings.AlternateSeconds;
                 numAlt.Enabled = settings.GetSource() == SourceMode.Alternate;
+                cmbManLabel.SelectedIndex = settings.ManualLabel == "Gpu" ? 1 : 0;
+                if (!numManTemp.Focused) numManTemp.Value = (decimal)settings.ManualTemp;
+                if (!numManLoad.Focused) numManLoad.Value = (decimal)settings.ManualLoad;
+                if (!numManMhz.Focused) numManMhz.Value = settings.ManualMhz;
+                EnableManual();
                 if (!txtTemp.Focused) txtTemp.Text = settings.CpuTempSource;
                 chkTray.Checked = settings.TrayEnabled;
                 chkAutostart.Checked = settings.StartWithWindows;
@@ -537,9 +567,11 @@ namespace PrimeLC
             if (IsDisposed) return;
             if (chkScreen.Checked != settings.ScreenOn || cmbTheme.SelectedIndex != settings.Theme) SettingsToUi();
 
-            string shown = ctl.LastSentAt == DateTime.MinValue || !settings.SendData ? "  " : (ctl.LastSent == ScreenSource.Cpu ? "▶ " : "  ");
+            // ▶ — что сейчас на экране (в режиме «Вручную» — введённые числа, не датчики)
+            bool live = ctl.LastSentAt != DateTime.MinValue && settings.SendData && settings.GetSource() != SourceMode.Manual;
+            string shown = live && ctl.LastSent == ScreenSource.Cpu ? "▶ " : "  ";
             lblCpu.Text = shown + "CPU  " + Fmt(ctl.LastCpu) + (ctl.CpuError != "" ? "  " + ctl.CpuError : "");
-            string gshown = ctl.LastSentAt != DateTime.MinValue && settings.SendData && ctl.LastSent == ScreenSource.Gpu ? "▶ " : "  ";
+            string gshown = live && ctl.LastSent == ScreenSource.Gpu ? "▶ " : "  ";
             lblGpu.Text = gshown + "GPU  " + (ctl.GpuName != "" ? Fmt(ctl.LastGpu) : ctl.GpuError);
 
             lblWarn.Text = ctl.PrimeLcRunning ? "Запущена программа ASUS Prime LC: она тоже шлёт данные на экран." : "";
@@ -605,6 +637,11 @@ namespace PrimeLC
             if (cmbSource.SelectedIndex >= 0) settings.Source = SourceOrder[cmbSource.SelectedIndex].ToString();
             settings.AlternateSeconds = (int)numAlt.Value;
             numAlt.Enabled = settings.GetSource() == SourceMode.Alternate;
+            settings.ManualLabel = cmbManLabel.SelectedIndex == 1 ? "Gpu" : "Cpu";
+            settings.ManualTemp = (double)ParseTyped(numManTemp);
+            settings.ManualLoad = (double)ParseTyped(numManLoad);
+            settings.ManualMhz = (int)ParseTyped(numManMhz);
+            EnableManual();
             settings.TrayEnabled = chkTray.Checked;
             settings.StartWithWindows = chkAutostart.Checked;
             settings.OffOnLock = chkOffLock.Checked;
@@ -615,6 +652,21 @@ namespace PrimeLC
             if (autostartChanged) Autostart.Apply(settings.StartWithWindows);
             ThreadPool.QueueUserWorkItem(delegate { ctl.SettingsChanged(); });
             UpdateApi();
+        }
+
+        void EnableManual()
+        {
+            bool m = settings.GetSource() == SourceMode.Manual;
+            foreach (Control c in new Control[] { cmbManLabel, numManTemp, numManLoad, numManMhz }) c.Enabled = m;
+        }
+
+        /// <summary>Число, набранное в поле, ещё до Enter (Value обновляется только при выходе из поля).</summary>
+        static decimal ParseTyped(NumericUpDown n)
+        {
+            decimal v;
+            string t = n.Text.Trim().Replace('.', ',');
+            if (!decimal.TryParse(t, System.Globalization.NumberStyles.Number, new System.Globalization.CultureInfo("ru-RU"), out v)) return n.Value;
+            return Math.Max(n.Minimum, Math.Min(n.Maximum, Math.Round(v, n.DecimalPlaces)));
         }
 
         void UpdateApi()

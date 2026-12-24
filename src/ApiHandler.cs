@@ -22,7 +22,8 @@ namespace PrimeLC
             "GET  /api/status",
             "POST /api/screen   {on: true|false}",
             "POST /api/theme    {theme: 0..2} | {step: 'next'|'prev'} | {sync: 0..2}",
-            "POST /api/source   {source: 'cpu'|'gpu'|'alternate', alternateSeconds}",
+            "POST /api/source   {source: 'cpu'|'gpu'|'alternate'|'manual', alternateSeconds}",
+            "POST /api/manual   {temp, load, mhz, label: 'cpu'|'gpu'}   включает режим manual",
             "POST /api/sending  {enabled: true|false}",
         };
 
@@ -90,6 +91,32 @@ namespace PrimeLC
                         return StatusResult();
                     }
 
+                    case "/api/manual":
+                    {
+                        if (method != "POST") return MethodNotAllowed();
+                        AppSettings st = ctl.Settings;
+                        double temp = st.ManualTemp, load = st.ManualLoad;
+                        int mhz;
+                        bool any = TryNumber(body, "temp", 0, 255.9, ref temp);
+                        any |= TryNumber(body, "load", 0, 100, ref load);
+                        bool hasMhz = TryInt(body, "mhz", 0, 65535, out mhz);
+                        string label = GetString(body, "label");
+                        if (label != null)
+                        {
+                            label = label.Trim().ToLowerInvariant();
+                            if (label != "cpu" && label != "gpu") throw new ApiBadRequest("label must be 'cpu' or 'gpu'");
+                        }
+                        if (!any && !hasMhz && label == null) throw new ApiBadRequest("give temp, load, mhz and/or label");
+                        st.ManualTemp = Math.Round(temp, 1);
+                        st.ManualLoad = Math.Round(load, 1);
+                        if (hasMhz) st.ManualMhz = mhz;
+                        if (label != null) st.ManualLabel = label == "gpu" ? "Gpu" : "Cpu";
+                        st.Source = SourceMode.Manual.ToString();
+                        ctl.SettingsChanged();
+                        settingsChangedUi();
+                        return StatusResult();
+                    }
+
                     case "/api/sending":
                     {
                         if (method != "POST") return MethodNotAllowed();
@@ -129,6 +156,12 @@ namespace PrimeLC
             d["source"] = s.GetSource().ToString().ToLowerInvariant();
             d["alternateSeconds"] = s.AlternateSeconds;
             d["shown"] = ctl.LastSent == ScreenSource.Cpu ? "cpu" : "gpu";
+            Dictionary<string, object> man = new Dictionary<string, object>();
+            man["label"] = s.ManualLabel.ToLowerInvariant();
+            man["temp"] = s.ManualTemp;
+            man["load"] = s.ManualLoad;
+            man["mhz"] = s.ManualMhz;
+            d["manual"] = man;
             d["cpu"] = ReadingJson(ctl.LastCpu);
             d["gpu"] = ReadingJson(ctl.LastGpu);
             d["primeLcRunning"] = ctl.PrimeLcRunning;
@@ -153,7 +186,8 @@ namespace PrimeLC
                 case "cpu": return SourceMode.Cpu;
                 case "gpu": return SourceMode.Gpu;
                 case "alternate": case "both": return SourceMode.Alternate;
-                default: throw new ApiBadRequest("source must be one of: cpu, gpu, alternate");
+                case "manual": return SourceMode.Manual;
+                default: throw new ApiBadRequest("source must be one of: cpu, gpu, alternate, manual");
             }
         }
 
@@ -173,6 +207,22 @@ namespace PrimeLC
             if (!body.TryGetValue(name, out o) || o == null) return false;
             if (o is bool) { value = (bool)o; return true; }
             throw new ApiBadRequest(name + " must be true or false");
+        }
+
+        static bool TryNumber(Dictionary<string, object> body, string name, double min, double max, ref double value)
+        {
+            object o;
+            if (!body.TryGetValue(name, out o) || o == null) return false;
+            double d;
+            try
+            {
+                if (o is string) d = double.Parse((string)o, CultureInfo.InvariantCulture);
+                else d = Convert.ToDouble(o, CultureInfo.InvariantCulture);
+            }
+            catch { throw new ApiBadRequest(name + " must be a number"); }
+            if (double.IsNaN(d) || d < min || d > max) throw new ApiBadRequest(string.Format(CultureInfo.InvariantCulture, "{0} must be in {1}..{2}", name, min, max));
+            value = d;
+            return true;
         }
 
         static bool TryInt(Dictionary<string, object> body, string name, int min, int max, out int value)

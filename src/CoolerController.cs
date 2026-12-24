@@ -6,7 +6,7 @@ using System.Threading;
 
 namespace PrimeLC
 {
-    public enum SourceMode { Cpu, Gpu, Alternate }
+    public enum SourceMode { Cpu, Gpu, Alternate, Manual }
 
     public class CoolerController : IDisposable
     {
@@ -120,8 +120,20 @@ namespace PrimeLC
                 if (!EnsureDevice()) return;
                 if (!settings.SendData) return;
 
-                ScreenSource src = PickSource();
-                Reading r = src == ScreenSource.Cpu ? c : g;
+                ScreenSource src;
+                Reading r;
+                if (settings.GetSource() == SourceMode.Manual)
+                {
+                    // числа, введённые вручную, с подписью CPU или GPU
+                    src = settings.ManualLabel == "Gpu" ? ScreenSource.Gpu : ScreenSource.Cpu;
+                    r = new Reading { Temp = settings.ManualTemp, Load = settings.ManualLoad, Mhz = settings.ManualMhz };
+                }
+                else
+                {
+                    src = PickSource();
+                    r = src == ScreenSource.Cpu ? c : g;
+                }
+                lastSendUtc = DateTime.UtcNow;
                 if (Do(delegate(PrimeLcDevice d) { return d.SendMetrics(src, r.Temp ?? 0, r.Load ?? 0, r.Mhz ?? 0); }, "Данные"))
                 {
                     LastSent = src;
@@ -135,6 +147,16 @@ namespace PrimeLC
                 Monitor.Exit(sync);
                 Raise();
             }
+        }
+
+        DateTime lastSendUtc = DateTime.MinValue;
+
+        /// <summary>Отправить данные сейчас, не дожидаясь следующей секунды (после смены чисел или источника).
+        /// Не чаще раза в 250 мс.</summary>
+        public void SendSoon()
+        {
+            int wait = 250 - (int)(DateTime.UtcNow - lastSendUtc).TotalMilliseconds;
+            try { timer.Change(Math.Max(0, wait), 1000); } catch (ObjectDisposedException) { }
         }
 
         ScreenSource PickSource()
@@ -248,6 +270,7 @@ namespace PrimeLC
         public void SettingsChanged()
         {
             lock (sync) { settings.Save(); Evaluate(); }
+            SendSoon();
             Raise();
         }
 
