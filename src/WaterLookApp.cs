@@ -2,12 +2,19 @@
 // C# 5, WinForms, AnyCPU. Настройки хранятся в settings.json рядом с exe.
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Globalization;
+using System.Net;
 using System.Reflection;
+using System.Security;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
@@ -252,25 +259,148 @@ namespace WaterLook
     }
 
     // ===================================================================== автозапуск
+    // Автозапуск — задача планировщика «WaterLook»: при входе пользователя запускает exe с наивысшими
+    // правами без запроса UAC (права нужны драйверу PawnIO). Создать и удалить задачу может только
+    // администратор, поэтому schtasks для этого запускается через UAC. Запускать и читать задачу
+    // может сам пользователь. Старый способ — значение в ключе Run — убирается.
     static class Autostart
     {
+        public const string TaskName = "WaterLook";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string ValueName = "WaterLook";
+        const string RunValue = "WaterLook";
 
-        static string Command { get { return "\"" + Application.ExecutablePath + "\" /tray"; } }
+        public static bool IsAdmin
+        {
+            get { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
+        }
 
-        public static void Apply(bool enabled)
+        // путь exe, который запускает задача; null — задачи нет
+        public static string TaskExePath()
+        {
+            string xml;
+            if (Schtasks("/Query /TN " + TaskName + " /XML", out xml) != 0) return null;
+            Match m = Regex.Match(xml, "<Command>(.*?)</Command>", RegexOptions.Singleline);
+            return m.Success ? WebUtility.HtmlDecode(m.Groups[1].Value).Trim().Trim('"') : "";
+        }
+
+        static bool TaskMatches()
+        {
+            string p = TaskExePath();
+            return p != null && string.Equals(p, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // привести автозапуск в нужное состояние; false — не удалось или отменили UAC
+        public static bool Apply(bool enabled, IWin32Window owner)
+        {
+            RemoveRunValue();
+            string error = null;
+            if (enabled)
+            {
+                if (TaskMatches()) return true;
+                string file = Path.Combine(Path.GetTempPath(), "WaterLook-task-" + Guid.NewGuid().ToString("N") + ".xml");
+                try
+                {
+                    File.WriteAllText(file, TaskXml(), Encoding.Unicode);
+                    error = Elevated("/Create /TN " + TaskName + " /XML \"" + file + "\" /F");
+                }
+                finally { try { File.Delete(file); } catch { } }
+                if (error == null && !TaskMatches()) error = "задача не появилась";
+            }
+            else
+            {
+                if (TaskExePath() == null) return true;
+                error = Elevated("/Delete /TN " + TaskName + " /F");
+                if (error == null && TaskExePath() != null) error = "задача осталась";
+            }
+            if (error == null) return true;
+            if (error != "") MessageBox.Show(owner, "Не удалось изменить автозапуск: " + error, "WaterLook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        // запустить уже запущенную задачей копию с правами; true — задача запущена
+        public static bool RunTask()
+        {
+            string output;
+            return TaskMatches() && Schtasks("/Run /TN " + TaskName, out output) == 0;
+        }
+
+        static void RemoveRunValue()
         {
             try
             {
-                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                    if (k != null && k.GetValue(RunValue) != null) k.DeleteValue(RunValue, false);
+            }
+            catch { }
+        }
+
+        static string TaskXml()
+        {
+            string sid = WindowsIdentity.GetCurrent().User.Value;
+            string exe = SecurityElement.Escape(Application.ExecutablePath);
+            string dir = SecurityElement.Escape(Path.GetDirectoryName(Application.ExecutablePath));
+            return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                "  <RegistrationInfo><Description>WaterLook: экран водянки. Запуск при входе с правами администратора (драйвер PawnIO).</Description></RegistrationInfo>\r\n" +
+                "  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + sid + "</UserId></LogonTrigger></Triggers>\r\n" +
+                "  <Principals><Principal id=\"Author\"><UserId>" + sid + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n" +
+                "  <Settings>\r\n" +
+                "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                "    <AllowHardTerminate>true</AllowHardTerminate>\r\n" +
+                "    <StartWhenAvailable>false</StartWhenAvailable>\r\n" +
+                "    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>\r\n" +
+                "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n" +
+                "    <Enabled>true</Enabled>\r\n" +
+                "    <Hidden>false</Hidden>\r\n" +
+                "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +   // без этого задачу убили бы через 72 часа
+                "    <Priority>5</Priority>\r\n" +                          // обычный приоритет процесса (по умолчанию 7 — ниже обычного)
+                "  </Settings>\r\n" +
+                "  <Actions Context=\"Author\"><Exec><Command>\"" + exe + "\"</Command><Arguments>/tray</Arguments><WorkingDirectory>" + dir + "</WorkingDirectory></Exec></Actions>\r\n" +
+                "</Task>\r\n";
+        }
+
+        static int Schtasks(string args, out string output)
+        {
+            output = "";
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(SchtasksPath, args)
                 {
-                    if (enabled) { if (!string.Equals(k.GetValue(ValueName) as string, Command)) k.SetValue(ValueName, Command); }
-                    else if (k.GetValue(ValueName) != null) k.DeleteValue(ValueName, false);
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage)
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    p.ErrorDataReceived += delegate { };
+                    p.BeginErrorReadLine();
+                    output = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } return -1; }
+                    return p.ExitCode;
                 }
             }
-            catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message, "WaterLook"); }
+            catch { return -1; }
         }
+
+        // schtasks через UAC; null — успех, "" — пользователь отказал в UAC, иначе текст ошибки
+        static string Elevated(string args)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(SchtasksPath, args) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+                if (!IsAdmin) psi.Verb = "runas";
+                using (Process p = Process.Start(psi))
+                {
+                    if (!p.WaitForExit(30000)) return "schtasks не завершился";
+                    return p.ExitCode == 0 ? null : "schtasks вернул код " + p.ExitCode;
+                }
+            }
+            catch (Win32Exception ex) { return ex.NativeErrorCode == 1223 ? "" : ex.Message; }   // 1223 — отказ в UAC
+        }
+
+        static string SchtasksPath { get { return Path.Combine(Environment.SystemDirectory, "schtasks.exe"); } }
     }
 
     // ===================================================================== иконка
@@ -409,7 +539,7 @@ namespace WaterLook
 
             GroupBox gSet = Group("Настройки", ref y, 116);
             chkTray = Check(gSet, "Иконка в трее (крестик сворачивает в трей)", 22);
-            chkAutostart = Check(gSet, "Запускать вместе с Windows", 44);
+            chkAutostart = Check(gSet, "Запускать вместе с Windows (с правами администратора)", 44);
             chkOffLock = Check(gSet, "Гасить экран при блокировке ПК", 66);
             chkOffSleep = Check(gSet, "Гасить экран при сне ПК", 88);
 
@@ -513,7 +643,8 @@ namespace WaterLook
             base.OnHandleCreated(e);
             BeginInvoke((MethodInvoker)delegate
             {
-                if (settings.StartWithWindows) Autostart.Apply(true);   // обновить путь, если exe переместили
+                // перенести старый автозапуск из ключа Run в задачу или обновить путь, если exe переместили
+                if (settings.StartWithWindows) Autostart.Apply(true, this);
                 ctl.Start();
                 UpdateApi();
                 if (startHidden && !settings.TrayEnabled) WindowState = FormWindowState.Minimized;
@@ -686,7 +817,12 @@ namespace WaterLook
             settings.ApiEnabled = chkApi.Checked;
             settings.ApiPort = (int)numPort.Value;
             tray.Visible = settings.TrayEnabled;
-            if (autostartChanged) Autostart.Apply(settings.StartWithWindows);
+            if (autostartChanged && !Autostart.Apply(settings.StartWithWindows, this))
+            {
+                settings.StartWithWindows = !settings.StartWithWindows;   // UAC отменили или ошибка: галочка обратно
+                updatingUi = true;
+                try { chkAutostart.Checked = settings.StartWithWindows; } finally { updatingUi = false; }
+            }
             ThreadPool.QueueUserWorkItem(delegate { ctl.SettingsChanged(); });
             UpdateApi();
         }
@@ -741,29 +877,75 @@ namespace WaterLook
         const string MutexName = @"Local\WaterLook.SingleInstance";
         const string ShowEventName = @"Local\WaterLook.Show";
 
+        // Копия с правами администратора (из задачи автозапуска) и без них работают под одним
+        // пользователем, но объекты копии с правами по умолчанию закрыты для обычной. Поэтому
+        // мьютекс и событие явно открыты текущему пользователю.
+        static SecurityIdentifier User { get { return WindowsIdentity.GetCurrent().User; } }
+
+        static Mutex TakeMutex(out bool created)
+        {
+            MutexSecurity sec = new MutexSecurity();
+            sec.AddAccessRule(new MutexAccessRule(User, MutexRights.FullControl, AccessControlType.Allow));
+            try { return new Mutex(true, MutexName, out created, sec); }
+            catch (UnauthorizedAccessException) { created = false; return null; }   // занят копией без открытого доступа
+        }
+
+        static bool SignalShow()
+        {
+            try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting(ShowEventName)) ev.Set(); return true; }
+            catch { return false; }
+        }
+
+        static bool ShowEventExists()
+        {
+            try { using (EventWaitHandle.OpenExisting(ShowEventName)) return true; }
+            catch { return false; }
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
-            bool startInTray = false;
+            bool startInTray = false, noTask = false;
             foreach (string a in args)
+            {
                 if (a.Equals("/tray", StringComparison.OrdinalIgnoreCase) || a.Equals("--tray", StringComparison.OrdinalIgnoreCase)) startInTray = true;
+                if (a.Equals("/notask", StringComparison.OrdinalIgnoreCase)) noTask = true;
+            }
 
             bool created;
-            using (Mutex mutex = new Mutex(true, MutexName, out created))
+            Mutex mutex = TakeMutex(out created);
+            if (!created)
             {
-                if (!created)
-                {
-                    try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting(ShowEventName)) ev.Set(); } catch { }
-                    return;
-                }
+                SignalShow();
+                if (mutex != null) mutex.Dispose();
+                return;
+            }
 
+            // запуск вручную без прав, а задача автозапуска есть: пусть она поднимет копию с правами
+            if (!noTask && !Autostart.IsAdmin)
+            {
+                mutex.ReleaseMutex(); mutex.Dispose(); mutex = null;
+                if (Autostart.RunTask())
+                {
+                    for (int i = 0; i < 50 && !ShowEventExists(); i++) Thread.Sleep(200);
+                    if (ShowEventExists()) { if (!startInTray) SignalShow(); return; }
+                }
+                mutex = TakeMutex(out created);
+                if (!created) { SignalShow(); if (mutex != null) mutex.Dispose(); return; }
+            }
+
+            using (mutex)
+            {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
                 AppSettings settings = AppSettings.Load();
                 MainForm form = new MainForm(settings, startInTray);
 
-                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName))
+                EventWaitHandleSecurity esec = new EventWaitHandleSecurity();
+                esec.AddAccessRule(new EventWaitHandleAccessRule(User, EventWaitHandleRights.FullControl, AccessControlType.Allow));
+                bool evCreated;
+                using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName, out evCreated, esec))
                 {
                     Thread listener = new Thread(delegate()
                     {

@@ -3,3 +3,8 @@ obj/
 *.exe
 *.dll
 *.pdb
+
+# рабочие файлы программы рядом с exe
+/settings.json
+/settings.json.*
+/AMDFamily17.bin
