@@ -32,6 +32,7 @@ namespace WaterLook
         public const int CurrentVersion = 2;
 
         public int SettingsVersion = CurrentVersion;
+        public string Language = L.Auto;      // auto — как в Windows, ru, en
         public bool TrayEnabled = true;
         public bool StartWithWindows = false;
         public bool SendData = true;          // слать температуру, загрузку и частоту раз в секунду
@@ -93,8 +94,9 @@ namespace WaterLook
                     string text = File.ReadAllText(path, Encoding.UTF8);
                     JavaScriptSerializer ser = new JavaScriptSerializer();
                     raw = ser.DeserializeObject(text) as Dictionary<string, object>;
-                    if (raw == null) throw new FormatException("в файле нет JSON-объекта");
+                    if (raw == null) throw new FormatException(L.T("в файле нет JSON-объекта", "the file has no JSON object"));
                     s = ser.Deserialize<AppSettings>(text);
+                    L.Set(s.Language);   // предупреждения ниже — уже на языке из настроек
                 }
                 catch (Exception ex)
                 {
@@ -105,14 +107,18 @@ namespace WaterLook
                     {
                         File.Move(path, bad);
                         needSave = true;
-                        warning = string.Format("Файл настроек не читается: {0}\n\nОн сохранён как {1}, программа запущена с настройками по умолчанию. " +
-                            "Ключи API можно перенести из этой копии.", reason, Path.GetFileName(bad));
+                        warning = string.Format(L.T("Файл настроек не читается: {0}\n\nОн сохранён как {1}, программа запущена с настройками по умолчанию. " +
+                            "Ключи API можно перенести из этой копии.",
+                            "The settings file cannot be read: {0}\n\nIt was saved as {1}, and the program started with default settings. " +
+                            "API keys can be copied over from that file."), reason, Path.GetFileName(bad));
                     }
                     catch (Exception mv)
                     {
                         blockSave = true;   // не смогли отложить испорченный файл — не трогаем его вовсе
-                        warning = string.Format("Файл настроек не читается: {0}\n\nОтложить его в сторону не удалось ({1}), поэтому изменения настроек " +
-                            "в этом запуске сохраняться не будут.", reason, mv.Message);
+                        warning = string.Format(L.T("Файл настроек не читается: {0}\n\nОтложить его в сторону не удалось ({1}), поэтому изменения настроек " +
+                            "в этом запуске сохраняться не будут.",
+                            "The settings file cannot be read: {0}\n\nIt could not be moved aside ({1}), so settings changes " +
+                            "will not be saved during this run."), reason, mv.Message);
                     }
                 }
             }
@@ -131,8 +137,10 @@ namespace WaterLook
                     string bak = path + ".v" + fileVersion + ".bak";
                     try { if (!File.Exists(bak)) File.Copy(path, bak); } catch { }
                     if (fileVersion > CurrentVersion)
-                        warning = string.Format("Файл настроек записан более новой версией WaterLook (формат {0}, эта программа знает {1}). " +
+                        warning = string.Format(L.T("Файл настроек записан более новой версией WaterLook (формат {0}, эта программа знает {1}). " +
                             "Параметры, которых эта версия не знает, при сохранении пропадут. Копия файла: {2}.",
+                            "The settings file was written by a newer WaterLook (format {0}, this version knows {1}). " +
+                            "Settings this version does not know will be lost when it saves. Backup copy: {2}."),
                             fileVersion, CurrentVersion, Path.GetFileName(bak));
                     else
                         s.Migrate(fileVersion, raw);
@@ -145,6 +153,7 @@ namespace WaterLook
             }
 
             s.Normalize();
+            L.Set(s.Language);
             s.SettingsVersion = CurrentVersion;
             s.saveDisabled = blockSave;
             if (needSave) s.Save();
@@ -155,7 +164,7 @@ namespace WaterLook
         {
             string m = ex.Message ?? "";
             System.Text.RegularExpressions.Match pos = System.Text.RegularExpressions.Regex.Match(m, @"^(.*?)\s*\((\d+)\):");
-            if (pos.Success) return pos.Groups[1].Value + " (символ " + pos.Groups[2].Value + ")";
+            if (pos.Success) return pos.Groups[1].Value + L.T(" (символ ", " (character ") + pos.Groups[2].Value + ")";
             return m.Length > 200 ? m.Substring(0, 200) + "…" : m;
         }
 
@@ -209,6 +218,7 @@ namespace WaterLook
             ManualLoadPercent = Math.Max(0, Math.Min(100, ManualLoadPercent));
             ManualMhz = Math.Max(0, Math.Min(65535, ManualMhz));
             if (CpuTempSource == null) CpuTempSource = "";
+            Language = L.Normalize(Language);
         }
 
         /// <summary>Запись через временный файл: при сбое посреди записи старый settings.json остаётся целым.</summary>
@@ -231,9 +241,11 @@ namespace WaterLook
                 catch (Exception ex)
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    MessageBox.Show("Не удалось сохранить настройки: " + ex.Message +
-                        (ex is UnauthorizedAccessException ? "\n\nНет прав на запись в папку программы. Если программой пользуются несколько пользователей Windows, " +
-                            "каждому нужна своя копия в своей папке." : ""), "WaterLook");
+                    MessageBox.Show(L.T("Не удалось сохранить настройки: ", "Could not save settings: ") + ex.Message +
+                        (ex is UnauthorizedAccessException ? L.T("\n\nНет прав на запись в папку программы. Если программой пользуются несколько пользователей Windows, " +
+                            "каждому нужна своя копия в своей папке.",
+                            "\n\nNo permission to write to the program folder. If several Windows users run the program, " +
+                            "each needs their own copy in their own folder.") : ""), "WaterLook");
                 }
             }
         }
@@ -323,18 +335,18 @@ namespace WaterLook
                     error = Elevated("schtasks /Create /TN \"" + TaskName + "\" /XML \"" + file + "\" /F" + legacy);
                 }
                 finally { try { File.Delete(file); } catch { } }
-                if (!TaskMatches()) error = error ?? "задача не появилась";
+                if (!TaskMatches()) error = error ?? L.T("задача не появилась", "the task was not created");
                 else error = null;   // задача есть; если не удалилась старая — не страшно, она запускает тот же exe
             }
             else
             {
                 if (MyTaskExe(TaskName) == null && legacy == "") return true;
                 error = Elevated("schtasks /Delete /TN \"" + TaskName + "\" /F" + legacy);
-                if (MyTaskExe(TaskName) != null) error = error ?? "задача осталась";
+                if (MyTaskExe(TaskName) != null) error = error ?? L.T("задача осталась", "the task is still there");
                 else error = null;
             }
             if (error == null) return true;
-            if (error != "") MessageBox.Show(owner, "Не удалось изменить автозапуск: " + error, "WaterLook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (error != "") MessageBox.Show(owner, L.T("Не удалось изменить автозапуск: ", "Could not change autostart: ") + error, "WaterLook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
@@ -361,7 +373,9 @@ namespace WaterLook
             string dir = SecurityElement.Escape(Path.GetDirectoryName(Application.ExecutablePath));
             return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
                 "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
-                "  <RegistrationInfo><Description>WaterLook: экран водянки. Запуск при входе с правами администратора (драйвер PawnIO).</Description></RegistrationInfo>\r\n" +
+                "  <RegistrationInfo><Description>" + SecurityElement.Escape(L.T(
+                    "WaterLook: экран водянки. Запуск при входе с правами администратора (драйвер PawnIO).",
+                    "WaterLook: liquid cooler screen. Starts at sign-in with administrator rights (PawnIO driver).")) + "</Description></RegistrationInfo>\r\n" +
                 "  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + sid + "</UserId></LogonTrigger></Triggers>\r\n" +
                 "  <Principals><Principal id=\"Author\"><UserId>" + sid + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n" +
                 "  <Settings>\r\n" +
@@ -415,8 +429,8 @@ namespace WaterLook
                 if (!IsAdmin) psi.Verb = "runas";
                 using (Process p = Process.Start(psi))
                 {
-                    if (!p.WaitForExit(30000)) return "schtasks не завершился";
-                    return p.ExitCode == 0 ? null : "schtasks вернул код " + p.ExitCode;
+                    if (!p.WaitForExit(30000)) return L.T("schtasks не завершился", "schtasks did not finish");
+                    return p.ExitCode == 0 ? null : L.T("schtasks вернул код ", "schtasks returned code ") + p.ExitCode;
                 }
             }
             catch (Win32Exception ex) { return ex.NativeErrorCode == 1223 ? "" : ex.Message; }   // 1223 — отказ в UAC
@@ -464,14 +478,18 @@ namespace WaterLook
         readonly bool startHidden, isAdmin;
 
         CheckBox chkScreen, chkSend, chkTray, chkAutostart, chkOffLock, chkOffSleep, chkApi;
-        ComboBox cmbTheme, cmbSource, cmbManLabel;
+        ComboBox cmbTheme, cmbSource, cmbManLabel, cmbLang;
         NumericUpDown numAlt, numPort, numManLoad, numManMhz;
         TextBox txtTemp, txtManTemp;
         Label lblCpu, lblGpu, lblTemp, lblApi, lblStatus, lblWarn;
         bool updatingUi, exiting;
+        readonly List<ToolTip> tips = new List<ToolTip>();   // подсказки окна: пересоздаются вместе с ним при смене языка
 
         static readonly SourceMode[] SourceOrder = { SourceMode.Cpu, SourceMode.Gpu, SourceMode.Alternate, SourceMode.Manual };
-        static readonly string[] SourceNames = { "Процессор", "Видеокарта", "По очереди", "Вручную" };
+        static string[] SourceNames
+        {
+            get { return new[] { L.T("Процессор", "CPU"), L.T("Видеокарта", "GPU"), L.T("По очереди", "Alternate"), L.T("Вручную", "Manual") }; }
+        }
 
         public MainForm(AppSettings s, bool startInTray)
         {
@@ -482,7 +500,6 @@ namespace WaterLook
             isAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
             api = new ApiServer(new ApiHandler(ctl, delegate { try { BeginInvoke((MethodInvoker)SettingsToUi); } catch { } }).Handle);
 
-            Text = "WaterLook — экран водянки ASUS Prime LC";
             Icon = iconOn;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.Font;
@@ -499,78 +516,115 @@ namespace WaterLook
         }
 
         // ---------------- построение интерфейса ----------------
+        ToolTip Tip()
+        {
+            ToolTip t = new ToolTip();
+            tips.Add(t);
+            return t;
+        }
+
+        /// <summary>Пересобрать окно на текущем языке: все элементы создаются заново, настройки не меняются.</summary>
+        void RebuildUi()
+        {
+            SuspendLayout();
+            try
+            {
+                foreach (ToolTip t in tips) t.Dispose();
+                tips.Clear();
+                errTip.RemoveAll();
+                Control[] old = new Control[Controls.Count];
+                Controls.CopyTo(old, 0);
+                Controls.Clear();
+                foreach (Control c in old) c.Dispose();
+                BuildUi();
+                SettingsToUi();
+                RebuildTrayMenu();
+                RefreshUi();
+            }
+            finally { ResumeLayout(); }
+        }
+
         void BuildUi()
         {
+            Text = L.T("WaterLook — экран водянки ASUS Prime LC", "WaterLook — ASUS Prime LC cooler screen");
             int y = 10;
-            GroupBox gScreen = Group("Экран", ref y, 86);
-            chkScreen = Check(gScreen, "Экран включён", 22);
+            GroupBox gScreen = Group(L.T("Экран", "Screen"), ref y, 86);
+            chkScreen = Check(gScreen, L.T("Экран включён", "Screen on"), 22);
             chkScreen.Width = 140;
             chkScreen.CheckedChanged += delegate { if (!updatingUi) ScreenCommand(ctl.SetScreen(chkScreen.Checked)); };
-            cmbTheme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 12, Top = 50, Width = 236 };
-            cmbTheme.Items.AddRange(PrimeLcDevice.ThemeNames);
+            cmbTheme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 12, Top = 50, Width = 236, DropDownWidth = 270 };
+            cmbTheme.Items.AddRange(PrimeLcDevice.ThemeNames());
             cmbTheme.SelectedIndexChanged += delegate { if (!updatingUi) ScreenCommand(ctl.SelectTheme(cmbTheme.SelectedIndex)); };
             gScreen.Controls.Add(cmbTheme);
             Button prev = new Button { Text = "◀", Left = 254, Top = 49, Width = 34 };
             prev.Click += delegate { ScreenCommand(ctl.StepTheme(false)); };
             Button next = new Button { Text = "▶", Left = 292, Top = 49, Width = 34 };
             next.Click += delegate { ScreenCommand(ctl.StepTheme(true)); };
-            Button fix = new Button { Text = "Поправить…", Left = 330, Top = 49, Width = 82 };
+            Button fix = new Button { Text = L.T("Поправить…", "Correct…"), Left = 330, Top = 49, Width = 82 };
             fix.Click += delegate { FixTheme(); };
             gScreen.Controls.AddRange(new Control[] { prev, next, fix });
-            new ToolTip().SetToolTip(fix, "Устройство не сообщает тему. Если на экране другая тема, чем в списке, укажите, какая.");
+            Tip().SetToolTip(fix, L.T("Устройство не сообщает тему. Если на экране другая тема, чем в списке, укажите, какая.",
+                "The device does not report its theme. If the screen shows a different theme than the list, pick the right one."));
 
-            GroupBox gData = Group("Данные на экране", ref y, 152);
-            chkSend = Check(gData, "Отправлять раз в секунду:", 22);
+            GroupBox gData = Group(L.T("Данные на экране", "Data on the screen"), ref y, 152);
+            chkSend = Check(gData, L.T("Отправлять раз в секунду:", "Send every second:"), 22);
             chkSend.Width = 180;
             cmbSource = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 196, Top = 20, Width = 110 };
             cmbSource.Items.AddRange(SourceNames);
             gData.Controls.Add(cmbSource);
-            gData.Controls.Add(new Label { Text = "смена, с:", Left = 312, Top = 24, Width = 58 });
+            gData.Controls.Add(new Label { Text = L.T("смена, с:", "switch, s:"), Left = 312, Top = 24, Width = 58 });
             numAlt = new NumericUpDown { Left = 370, Top = 21, Width = 42, Minimum = 1, Maximum = 600 };
             gData.Controls.Add(numAlt);
             // ручной ввод: подпись и три числа, которые уйдут на экран в режиме «Вручную»
-            gData.Controls.Add(new Label { Text = "Вручную:", Left = 12, Top = 52, Width = 60 });
+            gData.Controls.Add(new Label { Text = L.T("Вручную:", "Manual:"), Left = 12, Top = 52, Width = 60 });
             cmbManLabel = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 74, Top = 48, Width = 54 };
             cmbManLabel.Items.AddRange(new object[] { "CPU", "GPU" });
             // текстом, как на экране: «45.128» — после точки число, которое экран напечатает как есть
             txtManTemp = new TextBox { Left = 134, Top = 49, Width = 56 };
             numManLoad = new NumericUpDown { Left = 216, Top = 48, Width = 56, Minimum = 0, Maximum = 100 };
             numManMhz = new NumericUpDown { Left = 292, Top = 48, Width = 64, Minimum = 0, Maximum = 65535, Increment = 100 };
-            ToolTip tip = new ToolTip();
-            tip.SetToolTip(txtManTemp, "Температура как на экране: 0–255, после точки число 0–255 (45.128). Ведущих нулей после точки экран не печатает.");
-            tip.SetToolTip(numManLoad, "Загрузка 0–100: экран показывает её только целым числом.");
+            ToolTip tip = Tip();
+            tip.SetToolTip(txtManTemp, L.T("Температура как на экране: 0–255, после точки число 0–255 (45.128). Ведущих нулей после точки экран не печатает.",
+                "Temperature as the screen prints it: 0–255, then a number 0–255 after the point (45.128). The screen prints no leading zeros after the point."));
+            tip.SetToolTip(numManLoad, L.T("Загрузка 0–100: экран показывает её только целым числом.", "Load 0–100: the screen shows whole numbers only."));
             gData.Controls.AddRange(new Control[] { cmbManLabel, txtManTemp, numManLoad, numManMhz,
                 new Label { Text = "°C", Left = 192, Top = 52, Width = 22 },
                 new Label { Text = "%", Left = 274, Top = 52, Width = 16 },
-                new Label { Text = "МГц", Left = 358, Top = 52, Width = 40 } });
+                new Label { Text = Mhz, Left = 358, Top = 52, Width = 40 } });
             lblCpu = new Label { Left = 12, Top = 80, Width = 400, Font = new Font("Consolas", 9f) };
             lblGpu = new Label { Left = 12, Top = 100, Width = 400, Font = new Font("Consolas", 9f) };
             lblWarn = new Label { Left = 12, Top = 124, Width = 400, Height = 20, ForeColor = Color.Firebrick };
             gData.Controls.AddRange(new Control[] { lblCpu, lblGpu, lblWarn });
 
-            GroupBox gTemp = Group("Температура процессора", ref y, 78);
-            gTemp.Controls.Add(new Label { Text = "Источник:", Left = 12, Top = 26, Width = 62 });
+            GroupBox gTemp = Group(L.T("Температура процессора", "CPU temperature"), ref y, 78);
+            gTemp.Controls.Add(new Label { Text = L.T("Источник:", "Source:"), Left = 12, Top = 26, Width = 62 });
             txtTemp = new TextBox { Left = 74, Top = 22, Width = 150 };
             gTemp.Controls.Add(txtTemp);
-            Button apply = new Button { Text = "Применить", Left = 232, Top = 21, Width = 90 };
+            Button apply = new Button { Text = L.T("Применить", "Apply"), Left = 232, Top = 21, Width = 90 };
             apply.Click += delegate { settings.CpuTempSource = txtTemp.Text.Trim(); ctl.SettingsChanged(); };
             gTemp.Controls.Add(apply);
             lblTemp = new Label { Left = 12, Top = 52, Width = 400, ForeColor = SystemColors.GrayText };
             gTemp.Controls.Add(lblTemp);
-            new ToolTip().SetToolTip(txtTemp, "Пусто — драйвер PawnIO (AMD Ryzen). off — не читать. ec:0xNN или hwm:B:0xNN — регистр ASUS WMI. Нужны права администратора.");
+            Tip().SetToolTip(txtTemp, L.T("Пусто — драйвер PawnIO (AMD Ryzen). off — не читать. ec:0xNN или hwm:B:0xNN — регистр ASUS WMI. Нужны права администратора.",
+                "Empty — PawnIO driver (AMD Ryzen). off — do not read. ec:0xNN or hwm:B:0xNN — an ASUS WMI register. Requires administrator rights."));
 
-            GroupBox gSet = Group("Настройки", ref y, 116);
-            chkTray = Check(gSet, "Иконка в трее (крестик сворачивает в трей)", 22);
-            chkAutostart = Check(gSet, "Запускать вместе с Windows (с правами администратора)", 44);
-            chkOffLock = Check(gSet, "Гасить экран при блокировке ПК", 66);
-            chkOffSleep = Check(gSet, "Гасить экран при сне ПК", 88);
+            GroupBox gSet = Group(L.T("Настройки", "Settings"), ref y, 144);
+            chkTray = Check(gSet, L.T("Иконка в трее (крестик сворачивает в трей)", "Tray icon (the close button minimizes to the tray)"), 22);
+            chkAutostart = Check(gSet, L.T("Запускать вместе с Windows (с правами администратора)", "Start with Windows (with administrator rights)"), 44);
+            chkOffLock = Check(gSet, L.T("Гасить экран при блокировке ПК", "Turn the screen off when the PC is locked"), 66);
+            chkOffSleep = Check(gSet, L.T("Гасить экран при сне ПК", "Turn the screen off when the PC sleeps"), 88);
+            gSet.Controls.Add(new Label { Text = L.T("Язык:", "Language:"), Left = 12, Top = 116, Width = 70 });
+            cmbLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 84, Top = 112, Width = 160 };
+            foreach (string l in L.Settings) cmbLang.Items.Add(L.SettingName(l));
+            cmbLang.SelectedIndexChanged += delegate { if (!updatingUi) OnLanguageUi(); };
+            gSet.Controls.Add(cmbLang);
 
             GroupBox gApi = Group("API", ref y, 78);
-            chkApi = Check(gApi, "Локальный API: http://127.0.0.1:", 22);
+            chkApi = Check(gApi, L.T("Локальный API: http://127.0.0.1:", "Local API: http://127.0.0.1:"), 22);
             chkApi.Width = 200;
             numPort = new NumericUpDown { Left = 214, Top = 22, Width = 70, Minimum = 1024, Maximum = 65535 };
             gApi.Controls.Add(numPort);
-            Button btnKeys = new Button { Text = "Ключи…", Left = 312, Top = 21, Width = 100 };
+            Button btnKeys = new Button { Text = L.T("Ключи…", "Keys…"), Left = 312, Top = 21, Width = 100 };
             btnKeys.Click += delegate { using (KeysForm f = new KeysForm(settings, delegate { UpdateApi(); })) f.ShowDialog(this); };
             gApi.Controls.Add(btnKeys);
             lblApi = new Label { Left = 12, Top = 52, Width = 400, ForeColor = SystemColors.GrayText };
@@ -622,31 +676,40 @@ namespace WaterLook
         void RebuildTrayMenu()
         {
             trayMenu.Items.Clear();
-            ToolStripMenuItem open = new ToolStripMenuItem("Открыть", null, delegate { ShowMain(); });
+            ToolStripMenuItem open = new ToolStripMenuItem(L.T("Открыть", "Open"), null, delegate { ShowMain(); });
             open.Font = new Font(open.Font, FontStyle.Bold);
             trayMenu.Items.Add(open);
             trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add(new ToolStripMenuItem(settings.ScreenOn ? "Погасить экран" : "Включить экран", null,
+            trayMenu.Items.Add(new ToolStripMenuItem(settings.ScreenOn ? L.T("Погасить экран", "Turn screen off") : L.T("Включить экран", "Turn screen on"), null,
                 delegate { ScreenCommand(ctl.SetScreen(!settings.ScreenOn)); }) { Enabled = ctl.Connected });
-            ToolStripMenuItem themes = new ToolStripMenuItem("Тема") { Enabled = ctl.Connected };
+            ToolStripMenuItem themes = new ToolStripMenuItem(L.T("Тема", "Theme")) { Enabled = ctl.Connected };
+            string[] themeNames = PrimeLcDevice.ThemeNames();
             for (int i = 0; i < PrimeLcDevice.ThemeCount; i++)
             {
                 int ii = i;
-                themes.DropDownItems.Add(new ToolStripMenuItem(PrimeLcDevice.ThemeNames[i], null, delegate { ScreenCommand(ctl.SelectTheme(ii)); }) { Checked = settings.Theme == i });
+                themes.DropDownItems.Add(new ToolStripMenuItem(themeNames[i], null, delegate { ScreenCommand(ctl.SelectTheme(ii)); }) { Checked = settings.Theme == i });
             }
             trayMenu.Items.Add(themes);
-            ToolStripMenuItem src = new ToolStripMenuItem("Показывать");
+            ToolStripMenuItem src = new ToolStripMenuItem(L.T("Показывать", "Show"));
+            string[] sourceNames = SourceNames;
             for (int i = 0; i < SourceOrder.Length; i++)
             {
                 int ii = i;
-                src.DropDownItems.Add(new ToolStripMenuItem(SourceNames[i], null, delegate { cmbSource.SelectedIndex = ii; }) { Checked = settings.GetSource() == SourceOrder[i] });
+                src.DropDownItems.Add(new ToolStripMenuItem(sourceNames[i], null, delegate { cmbSource.SelectedIndex = ii; }) { Checked = settings.GetSource() == SourceOrder[i] });
             }
             trayMenu.Items.Add(src);
             trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add(new ToolStripMenuItem("Гасить при блокировке", null, delegate { chkOffLock.Checked = !chkOffLock.Checked; }) { Checked = settings.OffOnLock });
-            trayMenu.Items.Add(new ToolStripMenuItem("Гасить при сне", null, delegate { chkOffSleep.Checked = !chkOffSleep.Checked; }) { Checked = settings.OffOnSleep });
+            trayMenu.Items.Add(new ToolStripMenuItem(L.T("Гасить при блокировке", "Turn off when locked"), null, delegate { chkOffLock.Checked = !chkOffLock.Checked; }) { Checked = settings.OffOnLock });
+            trayMenu.Items.Add(new ToolStripMenuItem(L.T("Гасить при сне", "Turn off during sleep"), null, delegate { chkOffSleep.Checked = !chkOffSleep.Checked; }) { Checked = settings.OffOnSleep });
+            ToolStripMenuItem lang = new ToolStripMenuItem(L.T("Язык", "Language"));
+            for (int i = 0; i < L.Settings.Length; i++)
+            {
+                int ii = i;
+                lang.DropDownItems.Add(new ToolStripMenuItem(L.SettingName(L.Settings[i]), null, delegate { cmbLang.SelectedIndex = ii; }) { Checked = settings.Language == L.Settings[i] });
+            }
+            trayMenu.Items.Add(lang);
             trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add(new ToolStripMenuItem("Выход", null, delegate { ExitApp(); }));
+            trayMenu.Items.Add(new ToolStripMenuItem(L.T("Выход", "Exit"), null, delegate { ExitApp(); }));
         }
 
         // ---------------- жизненный цикл ----------------
@@ -748,6 +811,7 @@ namespace WaterLook
                 chkOffSleep.Checked = settings.OffOnSleep;
                 chkApi.Checked = settings.ApiEnabled;
                 numPort.Value = settings.ApiPort;
+                cmbLang.SelectedIndex = Math.Max(0, Array.IndexOf(L.Settings, settings.Language));
             }
             finally { updatingUi = false; }
         }
@@ -764,11 +828,12 @@ namespace WaterLook
             string gshown = live && ctl.LastSent == ScreenSource.Gpu ? "▶ " : "  ";
             lblGpu.Text = gshown + "GPU  " + (ctl.GpuName != "" ? Fmt(ctl.LastGpu) : ctl.GpuError);
 
-            lblWarn.Text = ctl.PrimeLcRunning ? "Запущена программа ASUS Prime LC: она тоже шлёт данные на экран." : "";
+            lblWarn.Text = ctl.PrimeLcRunning ? L.T("Запущена программа ASUS Prime LC: она тоже шлёт данные на экран.",
+                "The ASUS Prime LC program is running: it sends data to the screen too.") : "";
 
             string terr = ctl.CpuTempError, tsrc = ctl.CpuTempSourceName;
-            if (tsrc == "нет") lblTemp.Text = "Выключено: на экране 0 °C.";
-            else if (!string.IsNullOrEmpty(terr)) lblTemp.Text = terr + ". На экране 0 °C.";
+            if (tsrc == null) lblTemp.Text = L.T("Выключено: на экране 0 °C.", "Off: the screen shows 0 °C.");
+            else if (!string.IsNullOrEmpty(terr)) lblTemp.Text = terr + L.T(". На экране 0 °C.", ". The screen shows 0 °C.");
             else lblTemp.Text = tsrc + ": " + (ctl.LastCpu.Temp.HasValue ? ctl.LastCpu.Temp.Value.ToString("0.0") + " °C" : "—");
 
             lblStatus.Text = ctl.Status;
@@ -781,10 +846,10 @@ namespace WaterLook
             }
             bool lit = ctl.Connected && settings.ScreenOn && !ctl.IsAutoOff;
             tray.Icon = lit ? iconOn : iconOff;
-            string t = ctl.Inactive ? "WaterLook — за компьютером другой пользователь"
-                : !ctl.Connected ? "WaterLook — экран не найден"
-                : ctl.IsAutoOff ? "WaterLook — погашен (блокировка/сон)"
-                : !settings.ScreenOn ? "WaterLook — экран выключен"
+            string t = ctl.Inactive ? L.T("WaterLook — за компьютером другой пользователь", "WaterLook — another user is at the PC")
+                : !ctl.Connected ? L.T("WaterLook — экран не найден", "WaterLook — screen not found")
+                : ctl.IsAutoOff ? L.T("WaterLook — погашен (блокировка/сон)", "WaterLook — off (lock/sleep)")
+                : !settings.ScreenOn ? L.T("WaterLook — экран выключен", "WaterLook — screen off")
                 : "WaterLook — CPU " + Short(ctl.LastCpu) + (ctl.GpuName != "" ? ", GPU " + Short(ctl.LastGpu) : "");
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
         }
@@ -794,8 +859,10 @@ namespace WaterLook
             return string.Format("{0,7}  {1,7}  {2,9}",
                 r.Temp.HasValue ? r.Temp.Value.ToString("0.0") + " °C" : "— °C",
                 r.Load.HasValue ? r.Load.Value.ToString("0.0") + " %" : "— %",
-                r.Mhz.HasValue ? r.Mhz.Value + " МГц" : "— МГц");
+                (r.Mhz.HasValue ? r.Mhz.Value.ToString() : "—") + " " + Mhz);
         }
+
+        static string Mhz { get { return L.T("МГц", "MHz"); } }
 
         static string Short(Reading r)
         {
@@ -804,22 +871,23 @@ namespace WaterLook
 
         void ScreenCommand(bool? result)
         {
-            if (result == false) lblStatus.Text = "Слишком часто: не больше 5 команд экрана за 2 секунды";
+            if (result == false) lblStatus.Text = L.T("Слишком часто: не больше 5 команд экрана за 2 секунды", "Too often: at most 5 screen commands per 2 seconds");
             SettingsToUi();
             RefreshUi();
         }
 
         void FixTheme()
         {
-            using (Form f = new Form { Text = "Какая тема на экране?", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            using (Form f = new Form { Text = L.T("Какая тема на экране?", "Which theme is on the screen?"), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
                                        ClientSize = new Size(320, 120), MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Font = Font })
             {
-                Label l = new Label { Text = "Выберите тему, которую сейчас видно на экране. Команд устройству не будет.", Left = 10, Top = 8, Width = 300, Height = 34 };
+                Label l = new Label { Text = L.T("Выберите тему, которую сейчас видно на экране. Команд устройству не будет.",
+                    "Pick the theme the screen shows now. No command is sent to the device."), Left = 10, Top = 8, Width = 300, Height = 34 };
                 ComboBox cb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Left = 10, Top = 46, Width = 300 };
-                cb.Items.AddRange(PrimeLcDevice.ThemeNames);
+                cb.Items.AddRange(PrimeLcDevice.ThemeNames());
                 cb.SelectedIndex = settings.Theme;
                 Button ok = new Button { Text = "OK", Left = 150, Top = 84, Width = 75, DialogResult = DialogResult.OK };
-                Button cancel = new Button { Text = "Отмена", Left = 235, Top = 84, Width = 75, DialogResult = DialogResult.Cancel };
+                Button cancel = new Button { Text = L.T("Отмена", "Cancel"), Left = 235, Top = 84, Width = 75, DialogResult = DialogResult.Cancel };
                 f.Controls.AddRange(new Control[] { l, cb, ok, cancel });
                 f.AcceptButton = ok; f.CancelButton = cancel;
                 if (f.ShowDialog(this) == DialogResult.OK) ctl.SyncTheme(cb.SelectedIndex);
@@ -858,6 +926,18 @@ namespace WaterLook
             UpdateApi();
         }
 
+        void OnLanguageUi()
+        {
+            if (cmbLang.SelectedIndex < 0) return;
+            string lang = L.Settings[cmbLang.SelectedIndex];
+            if (lang == settings.Language) return;
+            settings.Language = lang;
+            settings.Save();
+            L.Set(lang);
+            // окно пересобирается после выхода из обработчика: список, в котором сейчас выбирают, тоже пересоздаётся
+            BeginInvoke((MethodInvoker)delegate { RebuildUi(); ThreadPool.QueueUserWorkItem(delegate { ctl.LanguageChanged(); }); });
+        }
+
         void EnableManual()
         {
             bool m = settings.GetSource() == SourceMode.Manual;
@@ -893,19 +973,20 @@ namespace WaterLook
             if (!settings.ApiEnabled)
             {
                 api.Stop();
-                lblApi.Text = "API выключен";
+                lblApi.Text = L.T("API выключен", "API is off");
             }
             else if (ctl.Inactive)
             {
                 api.Stop();
-                lblApi.Text = "API остановлен: за компьютером другой пользователь, порт отдан его копии";
+                lblApi.Text = L.T("API остановлен: за компьютером другой пользователь, порт отдан его копии",
+                    "API stopped: another user is at the PC, the port is left to their copy");
             }
             else
             {
                 if (!api.Running || api.Port != settings.ApiPort) api.Start(settings.ApiPort);
-                if (!api.Running) lblApi.Text = "Не удалось запустить API: " + api.LastError;
-                else if (settings.ApiKeys.Count == 0) lblApi.Text = "API работает, но ключей нет: все запросы отклоняются";
-                else lblApi.Text = string.Format("Работает: http://127.0.0.1:{0}/api · ключей: {1}", api.Port, settings.ApiKeys.Count);
+                if (!api.Running) lblApi.Text = L.T("Не удалось запустить API: ", "Could not start the API: ") + api.LastError;
+                else if (settings.ApiKeys.Count == 0) lblApi.Text = L.T("API работает, но ключей нет: все запросы отклоняются", "API is running, but there are no keys: every request is rejected");
+                else lblApi.Text = string.Format(L.T("Работает: http://127.0.0.1:{0}/api · ключей: {1}", "Running: http://127.0.0.1:{0}/api · keys: {1}"), api.Port, settings.ApiKeys.Count);
             }
         }
     }

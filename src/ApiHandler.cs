@@ -18,12 +18,12 @@ namespace WaterLook
         readonly Action settingsChangedUi;
 
         static readonly string[] Endpoints = {
-            "GET  /api/health                         без ключа",
+            "GET  /api/health                         no key needed",
             "GET  /api/status",
             "POST /api/screen   {on: true|false}",
             "POST /api/theme    {theme: 0..2} | {step: 'next'|'prev'} | {sync: 0..2}",
             "POST /api/source   {source: 'cpu'|'gpu'|'alternate'|'manual', alternateSeconds}",
-            "POST /api/manual   {temp: '45.128', load: 0..100, mhz, label: 'cpu'|'gpu'}   включает режим manual",
+            "POST /api/manual   {temp: '45.128', load: 0..100, mhz, label: 'cpu'|'gpu'}   switches to manual mode",
             "POST /api/sending  {enabled: true|false}",
         };
 
@@ -152,7 +152,7 @@ namespace WaterLook
             d["screenOn"] = s.ScreenOn && !ctl.IsAutoOff;
             d["autoOff"] = ctl.IsAutoOff;
             d["theme"] = s.Theme;
-            d["themeName"] = PrimeLcDevice.ThemeNames[s.Theme];
+            d["themeName"] = PrimeLcDevice.ThemeNames()[s.Theme];
             d["sending"] = s.SendData;
             d["source"] = s.GetSource().ToString().ToLowerInvariant();
             d["alternateSeconds"] = s.AlternateSeconds;

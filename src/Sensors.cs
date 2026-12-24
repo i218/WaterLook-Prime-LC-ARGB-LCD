@@ -34,7 +34,7 @@ namespace WaterLook
                 performance = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", true);
                 utility.NextValue(); performance.NextValue();   // первое значение всегда 0
             }
-            catch (Exception ex) { Error = "Счётчики CPU недоступны: " + ex.Message; Dispose(); }
+            catch (Exception ex) { Error = L.T("Счётчики CPU недоступны: ", "CPU counters unavailable: ") + ex.Message; Dispose(); }
         }
 
         static int ReadBaseMhz()
@@ -59,7 +59,7 @@ namespace WaterLook
                 r.Load = Math.Max(0, Math.Min(100, utility.NextValue()));
                 if (baseMhz > 0) r.Mhz = (int)Math.Round(baseMhz * performance.NextValue() / 100.0);
             }
-            catch (Exception ex) { Error = "Счётчики CPU: " + ex.Message; }
+            catch (Exception ex) { Error = L.T("Счётчики CPU: ", "CPU counters: ") + ex.Message; }
         }
 
         public void Dispose()
@@ -94,7 +94,7 @@ namespace WaterLook
             int b = 0, i;
             if (p.Length == 2 && p[0] == "ec" && ParseByte(p[1], out i)) return new AsusWmiTemp(spec.Trim(), "asio_hw_fun28", 0, i);
             if (p.Length == 3 && p[0] == "hwm" && ParseByte(p[1], out b) && ParseByte(p[2], out i)) return new AsusWmiTemp(spec.Trim(), "asio_hw_fun21", b, i);
-            error = "Источник температуры: ожидается «ec:0xNN» или «hwm:B:0xNN», а не «" + spec + "»";
+            error = L.T("Источник температуры: ожидается «ec:0xNN» или «hwm:B:0xNN», а не «", "Temperature source: expected \"ec:0xNN\" or \"hwm:B:0xNN\", not \"") + spec + L.T("»", "\"");
             return null;
         }
 
@@ -114,7 +114,7 @@ namespace WaterLook
                 {
                     using (ManagementObjectSearcher s = new ManagementObjectSearcher(@"root\wmi", "SELECT * FROM ASUSManagement"))
                         foreach (ManagementObject o in s.Get()) { asus = o; break; }
-                    if (asus == null) { Error = "ASUS WMI: класс ASUSManagement не найден"; return null; }
+                    if (asus == null) { Error = L.T("ASUS WMI: класс ASUSManagement не найден", "ASUS WMI: ASUSManagement class not found"); return null; }
                 }
                 ManagementBaseObject inp = asus.GetMethodParameters(method);
                 if (method == "asio_hw_fun21") inp["Bank"] = (byte)bank;
@@ -122,18 +122,18 @@ namespace WaterLook
                 ManagementBaseObject outp = asus.InvokeMethod(method, inp, null);
                 int v = Convert.ToInt32(outp["Data"]);
                 Error = "";
-                if (v <= 0 || v >= 127) { Error = "ASUS WMI: регистр " + Spec + " вернул " + v; return null; }
+                if (v <= 0 || v >= 127) { Error = L.T("ASUS WMI: регистр ", "ASUS WMI: register ") + Spec + L.T(" вернул ", " returned ") + v; return null; }
                 return v;
             }
             catch (ManagementException ex)
             {
                 asus = null;
                 Error = ex.ErrorCode == ManagementStatus.AccessDenied
-                    ? "ASUS WMI: нужны права администратора"
+                    ? L.T("ASUS WMI: нужны права администратора", "ASUS WMI: administrator rights required")
                     : "ASUS WMI: " + ex.Message;
                 return null;
             }
-            catch (UnauthorizedAccessException) { asus = null; Error = "ASUS WMI: нужны права администратора"; return null; }
+            catch (UnauthorizedAccessException) { asus = null; Error = L.T("ASUS WMI: нужны права администратора", "ASUS WMI: administrator rights required"); return null; }
             catch (Exception ex) { asus = null; Error = "ASUS WMI: " + ex.Message; return null; }
         }
     }
@@ -177,7 +177,7 @@ namespace WaterLook
         static T Fn<T>(string name) where T : class
         {
             IntPtr p = GetProcAddress(lib, name);
-            if (p == IntPtr.Zero) throw new EntryPointNotFoundException("PawnIOLib: нет функции " + name);
+            if (p == IntPtr.Zero) throw new EntryPointNotFoundException(L.T("PawnIOLib: нет функции ", "PawnIOLib: missing function ") + name);
             return Marshal.GetDelegateForFunctionPointer(p, typeof(T)) as T;
         }
 
@@ -186,19 +186,19 @@ namespace WaterLook
             if (handle != IntPtr.Zero) return true;
             if (lib == IntPtr.Zero)
             {
-                if (!System.IO.File.Exists(LibPath)) { Error = "PawnIO не установлен"; return false; }
+                if (!System.IO.File.Exists(LibPath)) { Error = L.T("PawnIO не установлен", "PawnIO is not installed"); return false; }
                 lib = LoadLibrary(LibPath);   // полный путь: никакого поиска DLL по чужим папкам
-                if (lib == IntPtr.Zero) { Error = "PawnIO: не загружается PawnIOLib.dll (" + Marshal.GetLastWin32Error() + ")"; return false; }
+                if (lib == IntPtr.Zero) { Error = L.T("PawnIO: не загружается PawnIOLib.dll (", "PawnIO: PawnIOLib.dll does not load (") + Marshal.GetLastWin32Error() + ")"; return false; }
                 open = Fn<OpenFn>("pawnio_open"); load = Fn<LoadFn>("pawnio_load");
                 execute = Fn<ExecuteFn>("pawnio_execute"); close = Fn<CloseFn>("pawnio_close");
             }
-            if (!System.IO.File.Exists(ModulePath)) { Error = "PawnIO: рядом с программой нет AMDFamily17.bin"; return false; }
+            if (!System.IO.File.Exists(ModulePath)) { Error = L.T("PawnIO: рядом с программой нет AMDFamily17.bin", "PawnIO: AMDFamily17.bin is missing next to the program"); return false; }
             byte[] blob = System.IO.File.ReadAllBytes(ModulePath);
             IntPtr h;
             int hr = open(out h);
-            if (hr < 0) { Error = hr == E_ACCESSDENIED ? "PawnIO: нужны права администратора" : string.Format("PawnIO: не открывается драйвер (0x{0:X8})", hr); return false; }
+            if (hr < 0) { Error = hr == E_ACCESSDENIED ? L.T("PawnIO: нужны права администратора", "PawnIO: administrator rights required") : string.Format(L.T("PawnIO: не открывается драйвер (0x{0:X8})", "PawnIO: the driver does not open (0x{0:X8})"), hr); return false; }
             hr = load(h, blob, (UIntPtr)blob.Length);
-            if (hr < 0) { close(h); Error = string.Format("PawnIO: модуль AMDFamily17 не загрузился (0x{0:X8}) — процессор не AMD Ryzen?", hr); return false; }
+            if (hr < 0) { close(h); Error = string.Format(L.T("PawnIO: модуль AMDFamily17 не загрузился (0x{0:X8}) — процессор не AMD Ryzen?", "PawnIO: the AMDFamily17 module did not load (0x{0:X8}) — not an AMD Ryzen CPU?"), hr); return false; }
             handle = h;
             return true;
         }
@@ -218,16 +218,16 @@ namespace WaterLook
                 {
                     bool owned = false;
                     try { owned = m.WaitOne(200); } catch (AbandonedMutexException) { owned = true; }
-                    if (!owned) { Error = "PawnIO: шина PCI занята другой программой"; return null; }
+                    if (!owned) { Error = L.T("PawnIO: шина PCI занята другой программой", "PawnIO: the PCI bus is held by another program"); return null; }
                     try { hr = execute(handle, "ioctl_read_smn", new ulong[] { SmnThmTconCurTmp }, (UIntPtr)1, o, (UIntPtr)1, out got); }
                     finally { m.ReleaseMutex(); }
                 }
-                if (hr < 0) { Error = string.Format("PawnIO: чтение SMN не удалось (0x{0:X8})", hr); return null; }
+                if (hr < 0) { Error = string.Format(L.T("PawnIO: чтение SMN не удалось (0x{0:X8})", "PawnIO: SMN read failed (0x{0:X8})"), hr); return null; }
                 uint raw = (uint)o[0];
                 double t = ((raw >> 21) & 0x7FF) / 8.0;
                 if ((raw & (1u << 19)) != 0) t -= 49;   // диапазон −49…206 °C
                 Error = "";
-                if (t <= 0 || t >= 125) { Error = string.Format("PawnIO: странное значение {0:0.0} °C (0x{1:X8})", t, raw); return null; }
+                if (t <= 0 || t >= 125) { Error = string.Format(L.T("PawnIO: странное значение {0:0.0} °C (0x{1:X8})", "PawnIO: odd value {0:0.0} °C (0x{1:X8})"), t, raw); return null; }
                 return t;
             }
             catch (Exception ex) { Error = "PawnIO: " + ex.Message; Dispose(); return null; }
@@ -263,16 +263,16 @@ namespace WaterLook
             try
             {
                 int st = NvmlInit();
-                if (st != 0) { Error = "NVML: ошибка инициализации " + st; return; }
+                if (st != 0) { Error = L.T("NVML: ошибка инициализации ", "NVML: initialization error ") + st; return; }
                 inited = true;
                 st = GetHandle(0, out dev);
-                if (st != 0) { Error = "NVML: видеокарта не найдена (" + st + ")"; dev = IntPtr.Zero; return; }
+                if (st != 0) { Error = L.T("NVML: видеокарта не найдена (", "NVML: no graphics card found (") + st + ")"; dev = IntPtr.Zero; return; }
                 byte[] b = new byte[96];
                 if (GetName(dev, b, (uint)b.Length) == 0) Name = System.Text.Encoding.ASCII.GetString(b).TrimEnd('\0');
             }
-            catch (DllNotFoundException) { Error = "Драйвер NVIDIA не найден (nvml.dll)"; }
+            catch (DllNotFoundException) { Error = L.T("Драйвер NVIDIA не найден (nvml.dll)", "NVIDIA driver not found (nvml.dll)"); }
             catch (EntryPointNotFoundException ex) { Error = "NVML: " + ex.Message; }
-            catch (BadImageFormatException) { Error = "NVML: разрядность nvml.dll не совпадает с программой"; }
+            catch (BadImageFormatException) { Error = L.T("NVML: разрядность nvml.dll не совпадает с программой", "NVML: nvml.dll bitness does not match the program"); }
         }
 
         public bool Available { get { return dev != IntPtr.Zero; } }

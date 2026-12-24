@@ -7,13 +7,15 @@ liquid cooler (USB `0B05:1BBE`). The screen protocol is documented in [protocol.
   or shows numbers entered by hand (in the window or through the API);
 - turns the screen on and off and switches between its three themes;
 - turns the screen off when the PC is locked or goes to sleep, and back on afterwards (can be disabled);
-- window, tray icon, autostart;
+- window, tray icon, autostart; English or Russian interface;
 - local HTTP API on 127.0.0.1, protected by keys.
 
 Uses the system `hid.dll`, Windows performance counters, NVML from the NVIDIA driver and, for the CPU temperature,
 the [PawnIO](https://pawnio.eu) driver (installed separately). No ASUS libraries are used.
 
-The user interface is in Russian; the labels quoted below are given with a translation.
+The interface is in English or Russian: **Settings → Language** (also in the tray menu). `Same as Windows`, the default,
+picks Russian when Windows is in Russian and English otherwise; the choice applies at once and is stored as
+`Language` (`auto`, `ru`, `en`) in `settings.json`. Labels below are quoted from the English interface.
 
 ## Build
 
@@ -33,7 +35,7 @@ Only the .NET Framework 4 that ships with Windows is needed. The result is `Wate
 | CPU temperature (AMD Ryzen) | PawnIO driver with its `AMDFamily17.bin` module: SMN register `0x59800` (Tctl) |
 | CPU temperature (other) | a register read by an ASUS WMI BIOS method: `ec:0xNN` (RDEC) or `hwm:B:0xNN` (RHWM) |
 
-Windows does not expose the CPU temperature without a driver. The source is set in the window, field «Источник»
+Windows does not expose the CPU temperature without a driver. The source is set in the window, field "Source"
 ("Source"): empty means PawnIO, `off` means none, `ec:…` / `hwm:…` is an ASUS WMI register. While no temperature
 can be read, the screen shows 0 °C.
 
@@ -46,13 +48,13 @@ only its SMN read.
 
 1. Install the driver: `PawnIO_setup.exe` from [namazso/PawnIO.Setup](https://github.com/namazso/PawnIO.Setup/releases).
 2. Run WaterLook as administrator: only such a process can open the driver; otherwise the window says
-   «PawnIO: нужны права администратора» ("administrator rights required"). The easiest way is autostart, below.
+   "PawnIO: administrator rights required". The easiest way is autostart, below.
 
 Tested on a Ryzen 5 9600X: 44 °C idle, 69 °C after 20 s at full load.
 
 ### Autostart
 
-The «Запускать вместе с Windows» ("Start with Windows") checkbox creates a Task Scheduler task named
+The "Start with Windows" checkbox creates a Task Scheduler task named
 "WaterLook (&lt;user name&gt;)". Task names are shared by the whole system, so every Windows user gets a task of their own,
 and the program touches only a task whose principal is the current user. At that user's logon the task starts `WaterLook.exe /tray` with the highest privileges and no UAC prompt. Only an administrator can
 create or delete the task, so changing the checkbox asks for UAC once; if the prompt is declined, the checkbox reverts.
@@ -70,15 +72,15 @@ only one cooler screen. It is driven only by the copy whose session is on the co
 keyboard):
 
 - a copy in a background session leaves the screen alone and closes the device; its window says
-  «Компьютером пользуется другой пользователь» ("another user is using the computer");
+  "Another user is using the PC";
 - switching users does not turn the screen off: it passes to the next user as it is. A plain lock (Win+L, timeout) still
   turns it off; the decision is made 1.5 s after the lock, which is how a lock is told apart from a user switch;
 - a user who comes back gets their own screen state back; on the lock screen it stays off until they sign in again
-  (if «Гасить при блокировке», "turn off on lock", is on);
+  (if "Turn the screen off when the PC is locked" is on);
 - only the active copy listens on the API port, which is shared by all users: the background copy closes it and the
   active one takes it within 5 s. Keys are per user;
 - a Remote Desktop session is not on the console, so a copy there does not drive the screen;
-- the theme counter is per copy: if another user changed the theme, use «Поправить…» ("Correct…");
+- the theme counter is per copy: if another user changed the theme, use "Correct…";
 - settings live next to the exe: two users running the same exe share settings and API keys, and the second one may not
   be allowed to write to the folder. Give each user their own copy in their own folder.
 
@@ -91,7 +93,7 @@ class, `ATK_0` answers 0xFE to every request and `AsusMbSwInterface_0` answers 0
 
 ## Custom numbers
 
-The «Вручную» ("Manual") mode shows what was entered in the window or sent with `POST /api/manual`. The numbers are
+The "Manual" mode shows what was entered in the window or sent with `POST /api/manual`. The numbers are
 limited to what the screen can show (details in
 [protocol.md](protocol.md#как-экран-показывает-числа-проверено-на-устройстве-2026-12-24)):
 
@@ -105,7 +107,7 @@ The screen cannot show negative numbers.
 ## Themes
 
 The device does not report which theme is on the screen and only knows "next" and "previous".
-The program counts the steps itself; if the count is off, the «Поправить…» ("Correct…") button sets which theme is
+The program counts the steps itself; if the count is off, the "Correct…" button sets which theme is
 actually visible.
 
 ## The ASUS app
@@ -122,7 +124,7 @@ Disable-ScheduledTask -TaskName 'Prime LC ARGB LCD_BootStart'
 ## HTTP API
 
 Enabled in the window, listens on `127.0.0.1` only (default port 47371). Every request except `/api/health` needs a key:
-`Authorization: Bearer <key>` or `X-Api-Key`. Keys are created in the window («Ключи…», "Keys…") and stored as SHA-256.
+`Authorization: Bearer <key>` or `X-Api-Key`. Keys are created in the window ("Keys…") and stored as SHA-256.
 
 | Request | Body | What it does |
 |---|---|---|

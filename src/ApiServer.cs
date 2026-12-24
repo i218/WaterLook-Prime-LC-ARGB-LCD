@@ -108,7 +108,7 @@ namespace WaterLook
             {
                 SocketException se = ex as SocketException;
                 LastError = se != null && se.SocketErrorCode == SocketError.AddressAlreadyInUse
-                    ? "порт " + port + " уже занят: его слушает другая программа или копия WaterLook другого пользователя Windows"
+                    ? L.T("порт ", "port ") + port + L.T(" уже занят: его слушает другая программа или копия WaterLook другого пользователя Windows", " is already in use: another program or another Windows user's WaterLook is listening on it")
                     : ex.Message;
                 running = false;
                 listener = null;
@@ -219,7 +219,7 @@ namespace WaterLook
             else if (headers.TryGetValue("X-Api-Key", out auth))
                 key = auth.Trim();
             string[] hashes = keyHashes;
-            if (hashes.Length == 0) return ApiResult.Error(401, "no API keys configured: create one in WaterLook → API → Ключи");
+            if (hashes.Length == 0) return ApiResult.Error(401, "no API keys configured: create one in WaterLook → API → Keys");
             if (string.IsNullOrEmpty(key)) return ApiResult.Error(401, "API key required (Authorization: Bearer <key> or X-Api-Key)");
             string kh = ApiKeys.Hash(key);
             bool ok = false;

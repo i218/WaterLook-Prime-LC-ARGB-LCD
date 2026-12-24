@@ -35,7 +35,39 @@ namespace WaterLook
         int themeTimesPos;
 
         public event EventHandler Changed;
-        public string Status = "Запуск…";
+        // Состояние хранится кодом и переводится при чтении: смена языка видна сразу.
+        enum St { Starting, Inactive, FindError, NotFound, Connected, NoAck, Failed, Error, AutoOff }
+        St st = St.Starting;
+        string stWhat = "", stDetail = "";
+        void SetStatus(St s, string what, string detail) { st = s; stWhat = what ?? ""; stDetail = detail ?? ""; }
+        void SetStatus(St s) { SetStatus(s, "", ""); }
+
+        // что за команда не прошла — для строки состояния
+        const string WhatData = "data", WhatScreen = "screen", WhatTheme = "theme";
+        static string WhatName(string w)
+        {
+            return w == WhatData ? L.T("Данные", "Data") : w == WhatScreen ? L.T("Экран", "Screen") : w == WhatTheme ? L.T("Тема", "Theme") : w;
+        }
+
+        public string Status
+        {
+            get
+            {
+                switch (st)
+                {
+                    case St.Starting: return L.T("Запуск…", "Starting…");
+                    case St.Inactive: return L.T("Компьютером пользуется другой пользователь: экран не трогаю", "Another user is using the PC: leaving the screen alone");
+                    case St.FindError: return L.T("Ошибка поиска экрана: ", "Error looking for the screen: ") + stDetail;
+                    case St.NotFound: return L.T("Экран водянки не найден, ищу…", "Cooler screen not found, searching…");
+                    case St.Connected: return L.T("Подключено: ", "Connected: ") + stDetail;
+                    case St.NoAck: return WhatName(stWhat) + L.T(": устройство не подтвердило команду", ": the device did not confirm the command");
+                    case St.Failed: return WhatName(stWhat) + ": " + stDetail;
+                    case St.AutoOff: return stWhat == "sleep" ? L.T("Экран погашен автоматически (сон)", "Screen turned off automatically (sleep)")
+                                                              : L.T("Экран погашен автоматически (блокировка)", "Screen turned off automatically (lock)");
+                    default: return L.T("Ошибка: ", "Error: ") + stDetail;
+                }
+            }
+        }
         public Reading LastCpu = new Reading(), LastGpu = new Reading();
         public ScreenSource LastSent = ScreenSource.Cpu;
         public DateTime LastSentAt = DateTime.MinValue;
@@ -51,7 +83,6 @@ namespace WaterLook
         public bool Connected { get { return dev != null; } }
         /// <summary>Сеанс этой копии не на консоли: экраном управляет копия другого пользователя.</summary>
         public bool Inactive { get { return inactive; } }
-        const string InactiveStatus = "Компьютером пользуется другой пользователь: экран не трогаю";
         public bool IsAutoOff { get { return autoOff; } }
         public string CpuTempError
         {
@@ -83,14 +114,14 @@ namespace WaterLook
 
         bool EnsureDevice()
         {
-            if (inactive) { Status = InactiveStatus; return false; }
+            if (inactive) { SetStatus(St.Inactive); return false; }
             if (dev != null) return true;
             if (DateTime.UtcNow < nextConnect) return false;
             nextConnect = DateTime.UtcNow.AddSeconds(2);
             try { dev = PrimeLcDevice.Find(); }
-            catch (Exception ex) { dev = null; Status = "Ошибка поиска экрана: " + ex.Message; return false; }
-            if (dev == null) { Status = "Экран водянки не найден, ищу…"; return false; }
-            Status = "Подключено: " + dev.Product;
+            catch (Exception ex) { dev = null; SetStatus(St.FindError, "", ex.Message); return false; }
+            if (dev == null) { SetStatus(St.NotFound); return false; }
+            SetStatus(St.Connected, "", dev.Product);
             ApplyScreenLocked();   // после переподключения (сон, перезагрузка устройства) вернуть нужное состояние экрана
             return dev != null;
         }
@@ -102,12 +133,12 @@ namespace WaterLook
             try
             {
                 if (f(dev)) return true;
-                Status = what + ": устройство не подтвердило команду";
+                SetStatus(St.NoAck, what, "");
                 return false;
             }
             catch (Exception ex)
             {
-                Status = what + ": " + ex.Message;
+                SetStatus(St.Failed, what, ex.Message);
                 Drop();
                 return false;
             }
@@ -157,14 +188,14 @@ namespace WaterLook
                     mhz = r.Mhz ?? 0;
                 }
                 lastSendUtc = DateTime.UtcNow;
-                if (Do(delegate(PrimeLcDevice d) { return d.SendMetrics(src, temp, load, mhz); }, "Данные"))
+                if (Do(delegate(PrimeLcDevice d) { return d.SendMetrics(src, temp, load, mhz); }, WhatData))
                 {
                     LastSent = src;
                     LastSentAt = DateTime.Now;
-                    if (Status.StartsWith("Данные") || Status.StartsWith("Подключено")) Status = "Подключено: " + dev.Product;
+                    if (st == St.Connected || ((st == St.NoAck || st == St.Failed) && stWhat == WhatData)) SetStatus(St.Connected, "", dev.Product);
                 }
             }
-            catch (Exception ex) { Status = "Ошибка: " + ex.Message; }
+            catch (Exception ex) { SetStatus(St.Error, "", ex.Message); }
             finally
             {
                 Monitor.Exit(sync);
@@ -207,10 +238,10 @@ namespace WaterLook
             else if (!spec.Trim().Equals("off", StringComparison.OrdinalIgnoreCase)) cpuTemp = AsusWmiTemp.Parse(spec, out cpuTempParseError);
         }
 
-        /// <summary>Откуда сейчас берётся температура CPU — для окна.</summary>
+        /// <summary>Откуда сейчас берётся температура CPU — для окна; null — температура не читается.</summary>
         public string CpuTempSourceName
         {
-            get { lock (sync) return pawn != null ? "PawnIO" : cpuTemp != null ? "ASUS WMI " + cpuTemp.Spec : "нет"; }
+            get { lock (sync) return pawn != null ? "PawnIO" : cpuTemp != null ? "ASUS WMI " + cpuTemp.Spec : null; }
         }
 
         // ---------------- экран ----------------
@@ -220,8 +251,8 @@ namespace WaterLook
         {
             bool on = ScreenShouldBeOn;
             if (dev == null) return;
-            try { if (!dev.SetScreen(on)) Status = "Экран: устройство не подтвердило команду"; }
-            catch (Exception ex) { Status = "Экран: " + ex.Message; Drop(); }
+            try { if (!dev.SetScreen(on)) SetStatus(St.NoAck, WhatScreen, ""); }
+            catch (Exception ex) { SetStatus(St.Failed, WhatScreen, ex.Message); Drop(); }
         }
 
         bool ThemeRateOk()
@@ -242,7 +273,7 @@ namespace WaterLook
                 if (!ThemeRateOk()) return false;
                 settings.ScreenOn = on;
                 settings.Save();
-                res = autoOff || Do(delegate(PrimeLcDevice d) { return d.SetScreen(on); }, "Экран") ? (bool?)true : null;
+                res = autoOff || Do(delegate(PrimeLcDevice d) { return d.SetScreen(on); }, WhatScreen) ? (bool?)true : null;
             }
             Raise();
             return res;
@@ -263,7 +294,7 @@ namespace WaterLook
 
         bool StepThemeLocked(bool next)
         {
-            if (!Do(delegate(PrimeLcDevice d) { return d.StepTheme(next); }, "Тема")) return false;
+            if (!Do(delegate(PrimeLcDevice d) { return d.StepTheme(next); }, WhatTheme)) return false;
             settings.Theme = (settings.Theme + (next ? 1 : PrimeLcDevice.ThemeCount - 1)) % PrimeLcDevice.ThemeCount;
             settings.ScreenOn = true;   // команда темы зажигает экран
             settings.Save();
@@ -301,6 +332,19 @@ namespace WaterLook
             Raise();
         }
 
+        /// <summary>Сменился язык: датчики с ошибкой пересоздаются, чтобы их сообщения были на новом языке.</summary>
+        public void LanguageChanged()
+        {
+            lock (sync)
+            {
+                if (disposed) return;
+                cpuTempSpec = null;   // источник температуры пересоздастся на следующем шаге
+                if (cpu != null && !string.IsNullOrEmpty(cpu.Error)) { cpu.Dispose(); cpu = new CpuCounters(); }
+                if (gpu != null && !string.IsNullOrEmpty(gpu.Error)) { gpu.Dispose(); gpu = new NvidiaGpu(); }
+            }
+            Raise();
+        }
+
         public void SettingsChanged()
         {
             lock (sync) { settings.Save(); Evaluate(); }
@@ -321,7 +365,7 @@ namespace WaterLook
                     inactive = true;
                     lockDecideAt = DateTime.MaxValue;
                     Drop();
-                    Status = InactiveStatus;
+                    SetStatus(St.Inactive);
                 }
                 return false;
             }
@@ -370,8 +414,8 @@ namespace WaterLook
             if (off == autoOff) return;
             autoOff = off;
             if (dev != null || EnsureDevice()) ApplyScreenLocked();
-            if (off) Status = "Экран погашен автоматически (" + (suspended ? "сон" : "блокировка") + ")";
-            else if (dev != null) Status = "Подключено: " + dev.Product;
+            if (off) SetStatus(St.AutoOff, suspended ? "sleep" : "lock", "");
+            else if (dev != null) SetStatus(St.Connected, "", dev.Product);
         }
 
         public void Dispose()

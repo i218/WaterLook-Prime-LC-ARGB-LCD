@@ -115,7 +115,7 @@ namespace WaterLook
         public static HidDevice Open(string path)
         {
             SafeFileHandle h = CreateFile(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, IntPtr.Zero);
-            if (h.IsInvalid) throw Win32("Не удалось открыть устройство");
+            if (h.IsInvalid) throw Win32(L.T("Не удалось открыть устройство", "Could not open the device"));
             try
             {
                 IntPtr pd;
@@ -168,15 +168,15 @@ namespace WaterLook
                     int done;
                     if (!WriteFile(handle, buf, len, IntPtr.Zero, ov))
                     {
-                        if (Marshal.GetLastWin32Error() != ERROR_IO_PENDING) throw Win32("Запись в устройство");
+                        if (Marshal.GetLastWin32Error() != ERROR_IO_PENDING) throw Win32(L.T("Запись в устройство", "Write to device"));
                         if (WaitForSingleObject(o.EventHandle, (uint)Math.Max(0, timeoutMs)) != WAIT_OBJECT_0)
                         {
                             CancelIo(handle);
                             GetOverlappedResult(handle, ov, out done, true);   // дождаться отмены, прежде чем освободить буфер
-                            throw new PrimeLcException("Запись в устройство: нет ответа за " + timeoutMs + " мс");
+                            throw new PrimeLcException(L.T("Запись в устройство: нет ответа за ", "Write to device: no response within ") + timeoutMs + L.T(" мс", " ms"));
                         }
                     }
-                    if (!GetOverlappedResult(handle, ov, out done, true)) throw Win32("Запись в устройство");
+                    if (!GetOverlappedResult(handle, ov, out done, true)) throw Win32(L.T("Запись в устройство", "Write to device"));
                 }
                 finally
                 {
@@ -202,7 +202,7 @@ namespace WaterLook
                     int got;
                     if (!ReadFile(handle, buf, len, IntPtr.Zero, ov))
                     {
-                        if (Marshal.GetLastWin32Error() != ERROR_IO_PENDING) throw Win32("Чтение из устройства");
+                        if (Marshal.GetLastWin32Error() != ERROR_IO_PENDING) throw Win32(L.T("Чтение из устройства", "Read from device"));
                         if (WaitForSingleObject(o.EventHandle, (uint)Math.Max(0, timeoutMs)) != WAIT_OBJECT_0)
                         {
                             CancelIo(handle);
@@ -210,7 +210,7 @@ namespace WaterLook
                             return null;
                         }
                     }
-                    if (!GetOverlappedResult(handle, ov, out got, true)) throw Win32("Чтение из устройства");
+                    if (!GetOverlappedResult(handle, ov, out got, true)) throw Win32(L.T("Чтение из устройства", "Read from device"));
                     byte[] res = new byte[got];
                     Marshal.Copy(buf, res, 0, got);
                     return res;

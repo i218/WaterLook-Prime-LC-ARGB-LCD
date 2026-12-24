@@ -46,13 +46,13 @@ namespace WaterLook
             string[] p = s.Split('.');
             int w, f = 0;
             if (p.Length > 2 || p[0] == "" || !int.TryParse(p[0], System.Globalization.NumberStyles.None, null, out w))
-            { error = "ожидается число вида 45 или 45.128"; return null; }
-            if (w > maxWhole) { error = "целая часть больше " + maxWhole; return null; }
+            { error = L.T("ожидается число вида 45 или 45.128", "expected a number like 45 or 45.128"); return null; }
+            if (w > maxWhole) { error = L.T("целая часть больше ", "the whole part is over ") + maxWhole; return null; }
             if (p.Length == 2 && p[1] != "")
             {
-                if (!int.TryParse(p[1], System.Globalization.NumberStyles.None, null, out f)) { error = "после точки — только цифры"; return null; }
-                if (f > maxFrac) { error = "после точки — число не больше " + maxFrac; return null; }
-                if (p[1].Length > 1 && p[1][0] == '0') { error = "после точки не может стоять ведущий 0: экран печатает число 0..255"; return null; }
+                if (!int.TryParse(p[1], System.Globalization.NumberStyles.None, null, out f)) { error = L.T("после точки — только цифры", "only digits after the point"); return null; }
+                if (f > maxFrac) { error = L.T("после точки — число не больше ", "the number after the point must be at most ") + maxFrac; return null; }
+                if (p[1].Length > 1 && p[1][0] == '0') { error = L.T("после точки не может стоять ведущий 0: экран печатает число 0..255", "no leading 0 after the point: the screen prints a number 0..255"); return null; }
             }
             return new ScreenNumber(w, f);
         }
@@ -70,11 +70,14 @@ namespace WaterLook
     {
         public const ushort Vid = 0x0B05, Pid = 0x1BBE;
         public const int ThemeCount = 3;
-        public static readonly string[] ThemeNames = {
-            "Тема 0: чёрный фон, синие цифры",
-            "Тема 1: верх белый, низ чёрный",
-            "Тема 2: белый фон, чёрные цифры",
-        };
+        public static string[] ThemeNames()
+        {
+            return new[] {
+                L.T("Тема 0: чёрный фон, синие цифры", "Theme 0: black background, blue digits"),
+                L.T("Тема 1: верх белый, низ чёрный", "Theme 1: white top, black bottom"),
+                L.T("Тема 2: белый фон, чёрные цифры", "Theme 2: white background, black digits"),
+            };
+        }
 
         const byte Start = 0x2C, CmdTheme = 0x10, CmdMetrics = 0x20;
         const int WriteTimeoutMs = 1000, AckTimeoutMs = 500;
