@@ -106,7 +106,10 @@ namespace WaterLook
             }
             catch (Exception ex)
             {
-                LastError = ex.Message;
+                SocketException se = ex as SocketException;
+                LastError = se != null && se.SocketErrorCode == SocketError.AddressAlreadyInUse
+                    ? "порт " + port + " уже занят: его слушает другая программа или копия WaterLook другого пользователя Windows"
+                    : ex.Message;
                 running = false;
                 listener = null;
                 return false;

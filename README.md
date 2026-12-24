@@ -52,14 +52,35 @@ Tested on a Ryzen 5 9600X: 44 °C idle, 69 °C after 20 s at full load.
 
 ### Autostart
 
-The «Запускать вместе с Windows» ("Start with Windows") checkbox creates a Task Scheduler task named "WaterLook".
-At user logon it starts `WaterLook.exe /tray` with the highest privileges and no UAC prompt. Only an administrator can
+The «Запускать вместе с Windows» ("Start with Windows") checkbox creates a Task Scheduler task named
+"WaterLook (&lt;user name&gt;)". Task names are shared by the whole system, so every Windows user gets a task of their own,
+and the program touches only a task whose principal is the current user. At that user's logon the task starts `WaterLook.exe /tray` with the highest privileges and no UAC prompt. Only an administrator can
 create or delete the task, so changing the checkbox asks for UAC once; if the prompt is declined, the checkbox reverts.
 The task has no time limit (by default Task Scheduler kills a task after 72 hours) and normal priority.
 
 When the task exists, WaterLook started by hand without rights does not run itself: it starts the task and shows the
 window of the elevated copy. `/notask` turns this off. If the exe has been moved, the program updates the path in the
-task on start (UAC). An older autostart entry under the `Run` registry key is removed.
+task on start (UAC). Older autostart methods — an entry under the `Run` registry key and the shared "WaterLook" task of
+earlier versions — are removed.
+
+### Several Windows users
+
+With fast user switching several users can be signed in at once, each with their own copy of WaterLook, but there is
+only one cooler screen. It is driven only by the copy whose session is on the console (the one at the monitor and
+keyboard):
+
+- a copy in a background session leaves the screen alone and closes the device; its window says
+  «Компьютером пользуется другой пользователь» ("another user is using the computer");
+- switching users does not turn the screen off: it passes to the next user as it is. A plain lock (Win+L, timeout) still
+  turns it off; the decision is made 1.5 s after the lock, which is how a lock is told apart from a user switch;
+- a user who comes back gets their own screen state back; on the lock screen it stays off until they sign in again
+  (if «Гасить при блокировке», "turn off on lock", is on);
+- only the active copy listens on the API port, which is shared by all users: the background copy closes it and the
+  active one takes it within 5 s. Keys are per user;
+- a Remote Desktop session is not on the console, so a copy there does not drive the screen;
+- the theme counter is per copy: if another user changed the theme, use «Поправить…» ("Correct…");
+- settings live next to the exe: two users running the same exe share settings and API keys, and the second one may not
+  be allowed to write to the folder. Give each user their own copy in their own folder.
 
 ### ASUS WMI
 

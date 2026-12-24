@@ -231,7 +231,9 @@ namespace WaterLook
                 catch (Exception ex)
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    MessageBox.Show("Не удалось сохранить настройки: " + ex.Message, "WaterLook");
+                    MessageBox.Show("Не удалось сохранить настройки: " + ex.Message +
+                        (ex is UnauthorizedAccessException ? "\n\nНет прав на запись в папку программы. Если программой пользуются несколько пользователей Windows, " +
+                            "каждому нужна своя копия в своей папке." : ""), "WaterLook");
                 }
             }
         }
@@ -259,33 +261,48 @@ namespace WaterLook
     }
 
     // ===================================================================== автозапуск
-    // Автозапуск — задача планировщика «WaterLook»: при входе пользователя запускает exe с наивысшими
-    // правами без запроса UAC (права нужны драйверу PawnIO). Создать и удалить задачу может только
-    // администратор, поэтому schtasks для этого запускается через UAC. Запускать и читать задачу
-    // может сам пользователь. Старый способ — значение в ключе Run — убирается.
+    // Автозапуск — задача планировщика «WaterLook (<пользователь>)»: при входе этого пользователя
+    // запускает exe с наивысшими правами без запроса UAC (права нужны драйверу PawnIO). Имена задач
+    // общие на всю систему, поэтому у каждого пользователя своя задача, и программа трогает только
+    // задачу, у которой исполнитель — она сама (SID). Создать и удалить задачу может только
+    // администратор: schtasks для этого запускается через UAC. Запускать и читать свою задачу
+    // пользователь может сам. Старые способы — значение в ключе Run и общая задача «WaterLook» — убираются.
     static class Autostart
     {
-        public const string TaskName = "WaterLook";
+        const string LegacyTaskName = "WaterLook";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunValue = "WaterLook";
+
+        public static string TaskName { get { return "WaterLook (" + Environment.UserName + ")"; } }
+        static string MySid { get { return WindowsIdentity.GetCurrent().User.Value; } }
 
         public static bool IsAdmin
         {
             get { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
         }
 
-        // путь exe, который запускает задача; null — задачи нет
-        public static string TaskExePath()
+        /// <summary>Задача name, если она есть и её исполнитель — текущий пользователь: путь exe; иначе null.</summary>
+        static string MyTaskExe(string name)
         {
             string xml;
-            if (Schtasks("/Query /TN " + TaskName + " /XML", out xml) != 0) return null;
+            if (Schtasks("/Query /TN \"" + name + "\" /XML", out xml) != 0) return null;
+            Match user = Regex.Match(xml, "<Principal[^>]*>.*?<UserId>(.*?)</UserId>", RegexOptions.Singleline);
+            if (!user.Success || !IsMe(WebUtility.HtmlDecode(user.Groups[1].Value).Trim())) return null;
             Match m = Regex.Match(xml, "<Command>(.*?)</Command>", RegexOptions.Singleline);
             return m.Success ? WebUtility.HtmlDecode(m.Groups[1].Value).Trim().Trim('"') : "";
         }
 
+        // в задаче исполнитель записан SID-ом или именем «ПК\пользователь»
+        static bool IsMe(string userId)
+        {
+            if (string.Equals(userId, MySid, StringComparison.OrdinalIgnoreCase)) return true;
+            try { return new NTAccount(userId).Translate(typeof(SecurityIdentifier)).Value == MySid; }
+            catch { return false; }
+        }
+
         static bool TaskMatches()
         {
-            string p = TaskExePath();
+            string p = MyTaskExe(TaskName);
             return p != null && string.Equals(p, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
         }
 
@@ -293,37 +310,40 @@ namespace WaterLook
         public static bool Apply(bool enabled, IWin32Window owner)
         {
             RemoveRunValue();
+            // старая общая задача «WaterLook» — только если она наша
+            string legacy = MyTaskExe(LegacyTaskName) != null ? " & schtasks /Delete /TN \"" + LegacyTaskName + "\" /F" : "";
             string error = null;
             if (enabled)
             {
-                if (TaskMatches()) return true;
+                if (TaskMatches() && legacy == "") return true;
                 string file = Path.Combine(Path.GetTempPath(), "WaterLook-task-" + Guid.NewGuid().ToString("N") + ".xml");
                 try
                 {
                     File.WriteAllText(file, TaskXml(), Encoding.Unicode);
-                    error = Elevated("/Create /TN " + TaskName + " /XML \"" + file + "\" /F");
+                    error = Elevated("schtasks /Create /TN \"" + TaskName + "\" /XML \"" + file + "\" /F" + legacy);
                 }
                 finally { try { File.Delete(file); } catch { } }
-                if (error == null && !TaskMatches()) error = "задача не появилась";
+                if (!TaskMatches()) error = error ?? "задача не появилась";
+                else error = null;   // задача есть; если не удалилась старая — не страшно, она запускает тот же exe
             }
             else
             {
-                if (TaskExePath() == null) return true;
-                error = Elevated("/Delete /TN " + TaskName + " /F");
-                if (error == null && TaskExePath() != null) error = "задача осталась";
+                if (MyTaskExe(TaskName) == null && legacy == "") return true;
+                error = Elevated("schtasks /Delete /TN \"" + TaskName + "\" /F" + legacy);
+                if (MyTaskExe(TaskName) != null) error = error ?? "задача осталась";
+                else error = null;
             }
             if (error == null) return true;
             if (error != "") MessageBox.Show(owner, "Не удалось изменить автозапуск: " + error, "WaterLook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
-        // запустить уже запущенную задачей копию с правами; true — задача запущена
+        // запустить свою задачу (копию с правами); true — задача запущена
         public static bool RunTask()
         {
             string output;
-            return TaskMatches() && Schtasks("/Run /TN " + TaskName, out output) == 0;
+            return TaskMatches() && Schtasks("/Run /TN \"" + TaskName + "\"", out output) == 0;
         }
-
         static void RemoveRunValue()
         {
             try
@@ -384,12 +404,14 @@ namespace WaterLook
             catch { return -1; }
         }
 
-        // schtasks через UAC; null — успех, "" — пользователь отказал в UAC, иначе текст ошибки
-        static string Elevated(string args)
+        // команды schtasks через UAC одним cmd (один запрос UAC); null — успех,
+        // "" — пользователь отказал в UAC, иначе текст ошибки
+        static string Elevated(string commands)
         {
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo(SchtasksPath, args) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+                ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c " + commands)
+                    { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Environment.SystemDirectory };
                 if (!IsAdmin) psi.Verb = "runas";
                 using (Process p = Process.Start(psi))
                 {
@@ -692,6 +714,7 @@ namespace WaterLook
         {
             if (e.Reason == SessionSwitchReason.SessionLock) ThreadPool.QueueUserWorkItem(delegate { ctl.OnSessionLock(); });
             else if (e.Reason == SessionSwitchReason.SessionUnlock) ThreadPool.QueueUserWorkItem(delegate { ctl.OnSessionUnlock(); });
+            else ThreadPool.QueueUserWorkItem(delegate { ctl.OnConsoleChanged(); });   // смена пользователя, удалённый вход
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -749,9 +772,17 @@ namespace WaterLook
             else lblTemp.Text = tsrc + ": " + (ctl.LastCpu.Temp.HasValue ? ctl.LastCpu.Temp.Value.ToString("0.0") + " °C" : "—");
 
             lblStatus.Text = ctl.Status;
+            // API слушает только копия того, кто за компьютером: порт один на всех пользователей
+            if (ctl.Inactive != apiInactive || (!ctl.Inactive && settings.ApiEnabled && !api.Running && DateTime.UtcNow >= apiRetryAt))
+            {
+                apiInactive = ctl.Inactive;
+                apiRetryAt = DateTime.UtcNow.AddSeconds(5);
+                UpdateApi();
+            }
             bool lit = ctl.Connected && settings.ScreenOn && !ctl.IsAutoOff;
             tray.Icon = lit ? iconOn : iconOff;
-            string t = !ctl.Connected ? "WaterLook — экран не найден"
+            string t = ctl.Inactive ? "WaterLook — за компьютером другой пользователь"
+                : !ctl.Connected ? "WaterLook — экран не найден"
                 : ctl.IsAutoOff ? "WaterLook — погашен (блокировка/сон)"
                 : !settings.ScreenOn ? "WaterLook — экран выключен"
                 : "WaterLook — CPU " + Short(ctl.LastCpu) + (ctl.GpuName != "" ? ", GPU " + Short(ctl.LastGpu) : "");
@@ -853,6 +884,9 @@ namespace WaterLook
             return Math.Max(n.Minimum, Math.Min(n.Maximum, Math.Round(v, n.DecimalPlaces)));
         }
 
+        bool apiInactive;
+        DateTime apiRetryAt = DateTime.MinValue;
+
         void UpdateApi()
         {
             api.SetKeys(settings.ApiKeys);
@@ -860,6 +894,11 @@ namespace WaterLook
             {
                 api.Stop();
                 lblApi.Text = "API выключен";
+            }
+            else if (ctl.Inactive)
+            {
+                api.Stop();
+                lblApi.Text = "API остановлен: за компьютером другой пользователь, порт отдан его копии";
             }
             else
             {

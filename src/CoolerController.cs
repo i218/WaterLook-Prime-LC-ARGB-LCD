@@ -21,6 +21,12 @@ namespace WaterLook
         string cpuTempSpec, cpuTempParseError;
 
         bool locked, suspended, autoOff, disposed;
+        // сеанс не на консоли (компьютером пользуется другой пользователь): устройство не трогаем
+        bool inactive;
+        // блокировка: решаем через LockDelayMs — при смене пользователя за ней идёт отключение консоли,
+        // и тогда экран гасить не надо, он переходит другому пользователю
+        const int LockDelayMs = 1500;
+        DateTime lockDecideAt = DateTime.MaxValue;
         int tick;
         DateTime nextConnect = DateTime.MinValue;
         // защита от мигания: не больше ThemeBurst команд экрана/темы за ThemeWindowMs
@@ -43,6 +49,9 @@ namespace WaterLook
 
         public AppSettings Settings { get { return settings; } }
         public bool Connected { get { return dev != null; } }
+        /// <summary>Сеанс этой копии не на консоли: экраном управляет копия другого пользователя.</summary>
+        public bool Inactive { get { return inactive; } }
+        const string InactiveStatus = "Компьютером пользуется другой пользователь: экран не трогаю";
         public bool IsAutoOff { get { return autoOff; } }
         public string CpuTempError
         {
@@ -74,6 +83,7 @@ namespace WaterLook
 
         bool EnsureDevice()
         {
+            if (inactive) { Status = InactiveStatus; return false; }
             if (dev != null) return true;
             if (DateTime.UtcNow < nextConnect) return false;
             nextConnect = DateTime.UtcNow.AddSeconds(2);
@@ -121,6 +131,8 @@ namespace WaterLook
                 gpu.Read(g);
                 LastCpu = c; LastGpu = g;
 
+                if (!CheckSession()) return;
+                if (DateTime.UtcNow >= lockDecideAt) { lockDecideAt = DateTime.MaxValue; Evaluate(); }
                 if (suspended) return;
                 if (!EnsureDevice()) return;
                 if (!settings.SendData) return;
@@ -296,9 +308,48 @@ namespace WaterLook
             Raise();
         }
 
-        // ---------------- блокировка и сон ----------------
-        public void OnSessionLock() { lock (sync) { locked = true; Evaluate(); } Raise(); }
-        public void OnSessionUnlock() { lock (sync) { locked = false; Evaluate(); } Raise(); }
+        // ---------------- сеанс, блокировка и сон ----------------
+        /// <summary>Под sync. Следит, на консоли ли наш сеанс; false — не на консоли, устройство не трогать.</summary>
+        bool CheckSession()
+        {
+            bool active = SessionInfo.IsActiveConsole;
+            if (!active)
+            {
+                if (!inactive)
+                {
+                    // экран остаётся как есть: им займётся копия того, кто сейчас за компьютером
+                    inactive = true;
+                    lockDecideAt = DateTime.MaxValue;
+                    Drop();
+                    Status = InactiveStatus;
+                }
+                return false;
+            }
+            if (inactive)
+            {
+                // вернулись за компьютер: другой пользователь мог поменять экран — вернуть своё
+                inactive = false;
+                nextConnect = DateTime.MinValue;
+                autoOff = (locked && settings.OffOnLock) || (suspended && settings.OffOnSleep);
+                EnsureDevice();   // при подключении применяет нужное состояние экрана
+            }
+            return true;
+        }
+
+        /// <summary>Сеанс сменился (смена пользователя, удалённый вход): проверить сразу, не ждать секунды.</summary>
+        public void OnConsoleChanged() { lock (sync) CheckSession(); Raise(); }
+
+        public void OnSessionLock()
+        {
+            lock (sync) { locked = true; lockDecideAt = DateTime.UtcNow.AddMilliseconds(LockDelayMs); }
+            Raise();
+        }
+
+        public void OnSessionUnlock()
+        {
+            lock (sync) { locked = false; lockDecideAt = DateTime.MaxValue; Evaluate(); }
+            Raise();
+        }
         public void OnSuspend() { lock (sync) { suspended = true; Evaluate(); } Raise(); }
         public void OnResume()
         {
@@ -314,6 +365,7 @@ namespace WaterLook
 
         void Evaluate()
         {
+            if (inactive) return;   // не наш компьютер сейчас; при возвращении CheckSession всё пересчитает
             bool off = (locked && settings.OffOnLock) || (suspended && settings.OffOnSleep);
             if (off == autoOff) return;
             autoOff = off;
