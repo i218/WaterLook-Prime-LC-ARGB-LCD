@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
 
-namespace PrimeLC
+namespace WaterLook
 {
     public class Reading
     {

@@ -9,7 +9,7 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-namespace PrimeLC
+namespace WaterLook
 {
     public class PrimeLcException : Exception
     {

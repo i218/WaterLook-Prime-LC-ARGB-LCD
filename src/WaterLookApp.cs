@@ -1,4 +1,4 @@
-// PrimeLC: окно + иконка в трее для экрана водянки ASUS Prime LC ARGB LCD.
+// WaterLook: окно + иконка в трее для экрана водянки ASUS Prime LC ARGB LCD.
 // C# 5, WinForms, AnyCPU. Настройки хранятся в settings.json рядом с exe.
 using System;
 using System.Collections.Generic;
@@ -13,7 +13,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-namespace PrimeLC
+namespace WaterLook
 {
     // ===================================================================== настройки
     public class AppSettings
@@ -63,7 +63,7 @@ namespace PrimeLC
         {
             string warning;
             AppSettings s = Load(DefaultPath, out warning);
-            if (warning != null) MessageBox.Show(warning, "PrimeLC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (warning != null) MessageBox.Show(warning, "WaterLook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return s;
         }
 
@@ -124,7 +124,7 @@ namespace PrimeLC
                     string bak = path + ".v" + fileVersion + ".bak";
                     try { if (!File.Exists(bak)) File.Copy(path, bak); } catch { }
                     if (fileVersion > CurrentVersion)
-                        warning = string.Format("Файл настроек записан более новой версией PrimeLC (формат {0}, эта программа знает {1}). " +
+                        warning = string.Format("Файл настроек записан более новой версией WaterLook (формат {0}, эта программа знает {1}). " +
                             "Параметры, которых эта версия не знает, при сохранении пропадут. Копия файла: {2}.",
                             fileVersion, CurrentVersion, Path.GetFileName(bak));
                     else
@@ -224,7 +224,7 @@ namespace PrimeLC
                 catch (Exception ex)
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    MessageBox.Show("Не удалось сохранить настройки: " + ex.Message, "PrimeLC");
+                    MessageBox.Show("Не удалось сохранить настройки: " + ex.Message, "WaterLook");
                 }
             }
         }
@@ -255,7 +255,7 @@ namespace PrimeLC
     static class Autostart
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string ValueName = "PrimeLCScreen";
+        const string ValueName = "WaterLook";
 
         static string Command { get { return "\"" + Application.ExecutablePath + "\" /tray"; } }
 
@@ -269,7 +269,7 @@ namespace PrimeLC
                     else if (k.GetValue(ValueName) != null) k.DeleteValue(ValueName, false);
                 }
             }
-            catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message, "PrimeLC"); }
+            catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message, "WaterLook"); }
         }
     }
 
@@ -330,7 +330,7 @@ namespace PrimeLC
             isAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
             api = new ApiServer(new ApiHandler(ctl, delegate { try { BeginInvoke((MethodInvoker)SettingsToUi); } catch { } }).Handle);
 
-            Text = "PrimeLC — экран водянки ASUS Prime LC";
+            Text = "WaterLook — экран водянки ASUS Prime LC";
             Icon = iconOn;
             Font = new Font("Segoe UI", 9f);
             AutoScaleMode = AutoScaleMode.Font;
@@ -458,7 +458,7 @@ namespace PrimeLC
 
         void BuildTray()
         {
-            tray.Text = "PrimeLC";
+            tray.Text = "WaterLook";
             tray.Icon = iconOn;
             tray.ContextMenuStrip = trayMenu;
             tray.MouseClick += delegate(object o, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowMain(); };
@@ -620,10 +620,10 @@ namespace PrimeLC
             lblStatus.Text = ctl.Status;
             bool lit = ctl.Connected && settings.ScreenOn && !ctl.IsAutoOff;
             tray.Icon = lit ? iconOn : iconOff;
-            string t = !ctl.Connected ? "PrimeLC — экран не найден"
-                : ctl.IsAutoOff ? "PrimeLC — погашен (блокировка/сон)"
-                : !settings.ScreenOn ? "PrimeLC — экран выключен"
-                : "PrimeLC — CPU " + Short(ctl.LastCpu) + (ctl.GpuName != "" ? ", GPU " + Short(ctl.LastGpu) : "");
+            string t = !ctl.Connected ? "WaterLook — экран не найден"
+                : ctl.IsAutoOff ? "WaterLook — погашен (блокировка/сон)"
+                : !settings.ScreenOn ? "WaterLook — экран выключен"
+                : "WaterLook — CPU " + Short(ctl.LastCpu) + (ctl.GpuName != "" ? ", GPU " + Short(ctl.LastGpu) : "");
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
         }
 
@@ -738,8 +738,8 @@ namespace PrimeLC
     // ===================================================================== точка входа
     static class Program
     {
-        const string MutexName = @"Local\PrimeLCScreen.SingleInstance";
-        const string ShowEventName = @"Local\PrimeLCScreen.Show";
+        const string MutexName = @"Local\WaterLook.SingleInstance";
+        const string ShowEventName = @"Local\WaterLook.Show";
 
         [STAThread]
         static void Main(string[] args)

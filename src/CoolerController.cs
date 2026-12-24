@@ -4,7 +4,7 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 
-namespace PrimeLC
+namespace WaterLook
 {
     public enum SourceMode { Cpu, Gpu, Alternate, Manual }
 

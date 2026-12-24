@@ -1,4 +1,4 @@
-// Локальный HTTP API для PrimeLC: слушает только 127.0.0.1, каждый запрос требует ключ.
+// Локальный HTTP API для WaterLook: слушает только 127.0.0.1, каждый запрос требует ключ.
 // Ключи хранятся как SHA-256, сам ключ показывается один раз при создании.
 // C# 5.
 using System;
@@ -11,7 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 
-namespace PrimeLC
+namespace WaterLook
 {
     public class ApiKeyData
     {
@@ -27,7 +27,7 @@ namespace PrimeLC
         {
             byte[] b = new byte[24];
             using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider()) rng.GetBytes(b);
-            string key = "lc_" + Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            string key = "wl_" + Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
             hash = Hash(key);
             prefix = key.Substring(0, 9);
             return key;
@@ -100,7 +100,7 @@ namespace PrimeLC
                 Port = port;
                 running = true;
                 LastError = "";
-                thread = new Thread(AcceptLoop) { IsBackground = true, Name = "PrimeLC API" };
+                thread = new Thread(AcceptLoop) { IsBackground = true, Name = "WaterLook API" };
                 thread.Start();
                 return true;
             }
@@ -216,7 +216,7 @@ namespace PrimeLC
             else if (headers.TryGetValue("X-Api-Key", out auth))
                 key = auth.Trim();
             string[] hashes = keyHashes;
-            if (hashes.Length == 0) return ApiResult.Error(401, "no API keys configured: create one in PrimeLC → API → Ключи");
+            if (hashes.Length == 0) return ApiResult.Error(401, "no API keys configured: create one in WaterLook → API → Ключи");
             if (string.IsNullOrEmpty(key)) return ApiResult.Error(401, "API key required (Authorization: Bearer <key> or X-Api-Key)");
             string kh = ApiKeys.Hash(key);
             bool ok = false;

@@ -12,7 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 
-namespace PrimeLC
+namespace WaterLook
 {
     public enum ScreenSource { Cpu = 0, Gpu = 1 }
 

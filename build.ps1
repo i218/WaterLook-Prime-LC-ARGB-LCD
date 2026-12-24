@@ -1,21 +1,21 @@
-﻿# Сборка PrimeLC.exe (AnyCPU) компилятором C# из .NET Framework 4 — ничего ставить не нужно.
-#   .\build.ps1                  → PrimeLC.exe рядом со скриптом
+﻿# Сборка WaterLook.exe (AnyCPU) компилятором C# из .NET Framework 4 — ничего ставить не нужно.
+#   .\build.ps1                  → WaterLook.exe рядом со скриптом
 #   .\build.ps1 -Out D:\x\a.exe  → в другое место
 # Версия сборки берётся из файла VERSION (X.Y.Z) и видна в свойствах exe.
 param([string]$Out)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-if (-not $Out) { $Out = Join-Path $root 'PrimeLC.exe' }
+if (-not $Out) { $Out = Join-Path $root 'WaterLook.exe' }
 $csc = Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw "Не найден $csc" }
 
 $version = ([IO.File]::ReadAllText((Join-Path $root 'VERSION'))).Trim()
 if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "VERSION: ожидается X.Y.Z, а не '$version'" }
-$info = Join-Path ([IO.Path]::GetTempPath()) ('PrimeLC-version-' + [Guid]::NewGuid().ToString('N') + '.cs')
+$info = Join-Path ([IO.Path]::GetTempPath()) ('WaterLook-version-' + [Guid]::NewGuid().ToString('N') + '.cs')
 [IO.File]::WriteAllText($info, @"
 using System.Reflection;
-[assembly: AssemblyTitle("PrimeLC")]
-[assembly: AssemblyProduct("PrimeLC")]
+[assembly: AssemblyTitle("WaterLook")]
+[assembly: AssemblyProduct("WaterLook")]
 [assembly: AssemblyVersion("$version.0")]
 [assembly: AssemblyFileVersion("$version.0")]
 [assembly: AssemblyInformationalVersion("$version")]

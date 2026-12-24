@@ -3,13 +3,13 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace PrimeLC
+namespace WaterLook
 {
     static class Dialogs
     {
         public static string Prompt(IWin32Window owner, string text, string value)
         {
-            using (Form f = new Form { Text = "PrimeLC", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(300, 96), MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Font = new Font("Segoe UI", 9f) })
+            using (Form f = new Form { Text = "WaterLook", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(300, 96), MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Font = new Font("Segoe UI", 9f) })
             {
                 Label l = new Label { Text = text, Left = 10, Top = 10, Width = 280 };
                 TextBox tb = new TextBox { Text = value, Left = 10, Top = 32, Width = 280 };
@@ -110,7 +110,7 @@ namespace PrimeLC
         {
             if (list.SelectedItems.Count == 0) return;
             ApiKeyData k = (ApiKeyData)list.SelectedItems[0].Tag;
-            if (MessageBox.Show(this, "Отозвать ключ «" + k.Name + "»? Программы с этим ключом сразу потеряют доступ.", "PrimeLC",
+            if (MessageBox.Show(this, "Отозвать ключ «" + k.Name + "»? Программы с этим ключом сразу потеряют доступ.", "WaterLook",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             settings.ApiKeys.Remove(k);
             settings.Save();

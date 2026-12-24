@@ -1,4 +1,4 @@
-# PrimeLC
+# WaterLook
 
 Своя программа для экрана водянки **ASUS Prime LC ARGB LCD** (USB `0B05:1BBE`) вместо «Prime LC ARGB LCD» от ASUS.
 Протокол экрана разобран в [protocol.md](protocol.md).
@@ -19,7 +19,7 @@
 .\build.ps1
 ```
 
-Нужен только .NET Framework 4 из Windows. Получится `PrimeLC.exe`, настройки — `settings.json` рядом с ним.
+Нужен только .NET Framework 4 из Windows. Получится `WaterLook.exe`, настройки — `settings.json` рядом с ним.
 
 ## Откуда данные
 
@@ -82,6 +82,6 @@ Stop-ScheduledTask -TaskName 'Prime LC ARGB LCD_BootStart'
 Команды экрана и темы — не больше 5 за 2 секунды, иначе ответ 429: мигать экраном через API нельзя.
 
 ```powershell
-$h = @{ Authorization = 'Bearer lc_…' }
+$h = @{ Authorization = 'Bearer wl_…' }
 Invoke-RestMethod http://127.0.0.1:47371/api/theme -Method Post -Headers $h -ContentType application/json -Body '{"step":"next"}'
 ```

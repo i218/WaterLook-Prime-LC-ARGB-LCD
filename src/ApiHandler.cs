@@ -5,7 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 
-namespace PrimeLC
+namespace WaterLook
 {
     class ApiBadRequest : Exception
     {
