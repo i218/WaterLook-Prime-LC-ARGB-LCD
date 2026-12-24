@@ -38,7 +38,7 @@ namespace PrimeLC
         public int Theme = 0;                 // какая тема, по счёту программы, сейчас на экране (0..2)
         public bool OffOnLock = true;
         public bool OffOnSleep = true;
-        public string CpuTempSource = "";     // «ec:0xNN» или «hwm:B:0xNN» — регистр ASUS WMI
+        public string CpuTempSource = "";     // пусто — PawnIO; «off» — не читать; «ec:0xNN» / «hwm:B:0xNN» — регистр ASUS WMI
         public bool ApiEnabled = false;       // локальный HTTP API на 127.0.0.1
         public int ApiPort = 47371;
         public List<ApiKeyData> ApiKeys = new List<ApiKeyData>();
@@ -396,8 +396,8 @@ namespace PrimeLC
             lblWarn = new Label { Left = 12, Top = 124, Width = 400, Height = 20, ForeColor = Color.Firebrick };
             gData.Controls.AddRange(new Control[] { lblCpu, lblGpu, lblWarn });
 
-            GroupBox gTemp = Group("Температура процессора (ASUS WMI)", ref y, 78);
-            gTemp.Controls.Add(new Label { Text = "Регистр:", Left = 12, Top = 26, Width = 60 });
+            GroupBox gTemp = Group("Температура процессора", ref y, 78);
+            gTemp.Controls.Add(new Label { Text = "Источник:", Left = 12, Top = 26, Width = 62 });
             txtTemp = new TextBox { Left = 74, Top = 22, Width = 150 };
             gTemp.Controls.Add(txtTemp);
             Button apply = new Button { Text = "Применить", Left = 232, Top = 21, Width = 90 };
@@ -405,7 +405,7 @@ namespace PrimeLC
             gTemp.Controls.Add(apply);
             lblTemp = new Label { Left = 12, Top = 52, Width = 400, ForeColor = SystemColors.GrayText };
             gTemp.Controls.Add(lblTemp);
-            new ToolTip().SetToolTip(txtTemp, "ec:0xNN — байт EC (RDEC), hwm:B:0xNN — байт аппаратного монитора (RHWM). Нужны права администратора.");
+            new ToolTip().SetToolTip(txtTemp, "Пусто — драйвер PawnIO (AMD Ryzen). off — не читать. ec:0xNN или hwm:B:0xNN — регистр ASUS WMI. Нужны права администратора.");
 
             GroupBox gSet = Group("Настройки", ref y, 116);
             chkTray = Check(gSet, "Иконка в трее (крестик сворачивает в трей)", 22);
@@ -612,11 +612,10 @@ namespace PrimeLC
 
             lblWarn.Text = ctl.PrimeLcRunning ? "Запущена программа ASUS Prime LC: она тоже шлёт данные на экран." : "";
 
-            string terr = ctl.CpuTempError;
-            if (string.IsNullOrEmpty(settings.CpuTempSource))
-                lblTemp.Text = "Не задан: на экране 0 °C." + (isAdmin ? "" : " Для чтения нужны права администратора.");
-            else if (!string.IsNullOrEmpty(terr)) lblTemp.Text = terr;
-            else lblTemp.Text = "Читается: " + (ctl.LastCpu.Temp.HasValue ? ctl.LastCpu.Temp.Value.ToString("0") + " °C" : "—");
+            string terr = ctl.CpuTempError, tsrc = ctl.CpuTempSourceName;
+            if (tsrc == "нет") lblTemp.Text = "Выключено: на экране 0 °C.";
+            else if (!string.IsNullOrEmpty(terr)) lblTemp.Text = terr + ". На экране 0 °C.";
+            else lblTemp.Text = tsrc + ": " + (ctl.LastCpu.Temp.HasValue ? ctl.LastCpu.Temp.Value.ToString("0.0") + " °C" : "—");
 
             lblStatus.Text = ctl.Status;
             bool lit = ctl.Connected && settings.ScreenOn && !ctl.IsAutoOff;

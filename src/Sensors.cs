@@ -1,11 +1,12 @@
 // Источники данных для экрана: загрузка и частота CPU — счётчики Windows, видеокарта NVIDIA — NVML
-// (nvml.dll ставится с драйвером), температура CPU — методы чтения ASUS WMI (нужны права администратора).
-// Сторонних драйверов программа не ставит и не использует. C# 5.
+// (nvml.dll ставится с драйвером), температура CPU — драйвер PawnIO (ставится отдельно, нужны права администратора)
+// или регистр ASUS WMI на платах, где он работает. Других драйверов программа не использует. C# 5.
 using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Microsoft.Win32;
 
 namespace PrimeLC
@@ -134,6 +135,107 @@ namespace PrimeLC
             }
             catch (UnauthorizedAccessException) { asus = null; Error = "ASUS WMI: нужны права администратора"; return null; }
             catch (Exception ex) { asus = null; Error = "ASUS WMI: " + ex.Message; return null; }
+        }
+    }
+
+    // ===================================================================== CPU: температура через PawnIO
+    /// <summary>
+    /// Температура AMD Ryzen (семейства 17h–1Ah) через драйвер PawnIO (pawnio.eu, подписанный, с открытым кодом)
+    /// и его официальный модуль AMDFamily17.bin. Модуль только читает: регистр SMN 0x59800 (THM_TCON_CUR_TMP, Tctl).
+    /// Драйвер ставится отдельно (PawnIO_setup.exe); открыть его может только процесс с правами администратора.
+    /// </summary>
+    public sealed class PawnIoTemp : IDisposable
+    {
+        delegate int OpenFn(out IntPtr handle);
+        delegate int LoadFn(IntPtr handle, byte[] blob, UIntPtr size);
+        delegate int ExecuteFn(IntPtr handle, [MarshalAs(UnmanagedType.LPStr)] string name, ulong[] input, UIntPtr inSize,
+                               ulong[] output, UIntPtr outSize, out UIntPtr returnSize);
+        delegate int CloseFn(IntPtr handle);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr LoadLibrary(string path);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr module, string name);
+
+        const uint SmnThmTconCurTmp = 0x00059800;
+        const int E_ACCESSDENIED = unchecked((int)0x80070005);
+
+        static IntPtr lib;
+        static OpenFn open; static LoadFn load; static ExecuteFn execute; static CloseFn close;
+        IntPtr handle;
+        public string Error = "";
+
+        /// <summary>Где установщик PawnIO кладёт библиотеку.</summary>
+        public static string LibPath
+        {
+            get { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"PawnIO\PawnIOLib.dll"); }
+        }
+
+        public static string ModulePath
+        {
+            get { return System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AMDFamily17.bin"); }
+        }
+
+        static T Fn<T>(string name) where T : class
+        {
+            IntPtr p = GetProcAddress(lib, name);
+            if (p == IntPtr.Zero) throw new EntryPointNotFoundException("PawnIOLib: нет функции " + name);
+            return Marshal.GetDelegateForFunctionPointer(p, typeof(T)) as T;
+        }
+
+        bool Ensure()
+        {
+            if (handle != IntPtr.Zero) return true;
+            if (lib == IntPtr.Zero)
+            {
+                if (!System.IO.File.Exists(LibPath)) { Error = "PawnIO не установлен"; return false; }
+                lib = LoadLibrary(LibPath);   // полный путь: никакого поиска DLL по чужим папкам
+                if (lib == IntPtr.Zero) { Error = "PawnIO: не загружается PawnIOLib.dll (" + Marshal.GetLastWin32Error() + ")"; return false; }
+                open = Fn<OpenFn>("pawnio_open"); load = Fn<LoadFn>("pawnio_load");
+                execute = Fn<ExecuteFn>("pawnio_execute"); close = Fn<CloseFn>("pawnio_close");
+            }
+            if (!System.IO.File.Exists(ModulePath)) { Error = "PawnIO: рядом с программой нет AMDFamily17.bin"; return false; }
+            byte[] blob = System.IO.File.ReadAllBytes(ModulePath);
+            IntPtr h;
+            int hr = open(out h);
+            if (hr < 0) { Error = hr == E_ACCESSDENIED ? "PawnIO: нужны права администратора" : string.Format("PawnIO: не открывается драйвер (0x{0:X8})", hr); return false; }
+            hr = load(h, blob, (UIntPtr)blob.Length);
+            if (hr < 0) { close(h); Error = string.Format("PawnIO: модуль AMDFamily17 не загрузился (0x{0:X8}) — процессор не AMD Ryzen?", hr); return false; }
+            handle = h;
+            return true;
+        }
+
+        /// <summary>Tctl, °C; null — недоступно (причина в Error).</summary>
+        public double? Read()
+        {
+            try
+            {
+                if (!Ensure()) return null;
+                ulong[] o = new ulong[1];
+                UIntPtr got;
+                int hr;
+                // SMN читается через пару регистров PCI 0x60/0x64 — их же трогают другие программы мониторинга,
+                // поэтому, как велит модуль, берём общий мьютекс Access_PCI
+                using (Mutex m = new Mutex(false, @"Global\Access_PCI"))
+                {
+                    bool owned = false;
+                    try { owned = m.WaitOne(200); } catch (AbandonedMutexException) { owned = true; }
+                    if (!owned) { Error = "PawnIO: шина PCI занята другой программой"; return null; }
+                    try { hr = execute(handle, "ioctl_read_smn", new ulong[] { SmnThmTconCurTmp }, (UIntPtr)1, o, (UIntPtr)1, out got); }
+                    finally { m.ReleaseMutex(); }
+                }
+                if (hr < 0) { Error = string.Format("PawnIO: чтение SMN не удалось (0x{0:X8})", hr); return null; }
+                uint raw = (uint)o[0];
+                double t = ((raw >> 21) & 0x7FF) / 8.0;
+                if ((raw & (1u << 19)) != 0) t -= 49;   // диапазон −49…206 °C
+                Error = "";
+                if (t <= 0 || t >= 125) { Error = string.Format("PawnIO: странное значение {0:0.0} °C (0x{1:X8})", t, raw); return null; }
+                return t;
+            }
+            catch (Exception ex) { Error = "PawnIO: " + ex.Message; Dispose(); return null; }
+        }
+
+        public void Dispose()
+        {
+            if (handle != IntPtr.Zero) { try { close(handle); } catch { } handle = IntPtr.Zero; }
         }
     }
 

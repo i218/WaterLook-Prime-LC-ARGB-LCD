@@ -17,6 +17,7 @@ namespace PrimeLC
         CpuCounters cpu;
         NvidiaGpu gpu;
         AsusWmiTemp cpuTemp;
+        PawnIoTemp pawn;           // источник по умолчанию: пустой CpuTempSource
         string cpuTempSpec, cpuTempParseError;
 
         bool locked, suspended, autoOff, disposed;
@@ -43,7 +44,10 @@ namespace PrimeLC
         public AppSettings Settings { get { return settings; } }
         public bool Connected { get { return dev != null; } }
         public bool IsAutoOff { get { return autoOff; } }
-        public string CpuTempError { get { lock (sync) return cpuTempParseError ?? (cpuTemp == null ? "не задан" : cpuTemp.Error); } }
+        public string CpuTempError
+        {
+            get { lock (sync) return cpuTempParseError ?? (pawn != null ? pawn.Error : cpuTemp != null ? cpuTemp.Error : ""); }
+        }
         public string GpuName { get { return gpu != null && gpu.Available ? gpu.Name : ""; } }
         public string GpuError { get { return gpu == null ? "" : gpu.Error; } }
         public string CpuError { get { return cpu == null ? "" : cpu.Error; } }
@@ -112,7 +116,8 @@ namespace PrimeLC
                 UpdateCpuTempSource();
                 Reading c = new Reading(), g = new Reading();
                 cpu.Read(c);
-                if (cpuTemp != null) c.Temp = cpuTemp.Read();
+                if (pawn != null) c.Temp = pawn.Read();
+                else if (cpuTemp != null) c.Temp = cpuTemp.Read();
                 gpu.Read(g);
                 LastCpu = c; LastGpu = g;
 
@@ -182,7 +187,18 @@ namespace PrimeLC
             string spec = settings.CpuTempSource ?? "";
             if (spec == cpuTempSpec) return;
             cpuTempSpec = spec;
-            cpuTemp = AsusWmiTemp.Parse(spec, out cpuTempParseError);
+            // пусто — PawnIO; «ec:…»/«hwm:…» — регистр ASUS WMI; «off» — без температуры
+            cpuTemp = null;
+            cpuTempParseError = null;
+            if (pawn != null) { pawn.Dispose(); pawn = null; }
+            if (spec.Trim() == "") pawn = new PawnIoTemp();
+            else if (!spec.Trim().Equals("off", StringComparison.OrdinalIgnoreCase)) cpuTemp = AsusWmiTemp.Parse(spec, out cpuTempParseError);
+        }
+
+        /// <summary>Откуда сейчас берётся температура CPU — для окна.</summary>
+        public string CpuTempSourceName
+        {
+            get { lock (sync) return pawn != null ? "PawnIO" : cpuTemp != null ? "ASUS WMI " + cpuTemp.Spec : "нет"; }
         }
 
         // ---------------- экран ----------------
@@ -316,6 +332,7 @@ namespace PrimeLC
                 Drop();
                 if (cpu != null) cpu.Dispose();
                 if (gpu != null) gpu.Dispose();
+                if (pawn != null) pawn.Dispose();
             }
         }
     }

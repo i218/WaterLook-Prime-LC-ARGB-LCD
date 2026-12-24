@@ -28,4 +28,6 @@ try {
         (Get-ChildItem "$root\src\*.cs" | ForEach-Object FullName) $info
     if ($LASTEXITCODE -ne 0) { throw "Сборка не удалась (код $LASTEXITCODE)" }
 } finally { Remove-Item -LiteralPath $info -ErrorAction SilentlyContinue }
+# модуль PawnIO для температуры AMD Ryzen программа ищет рядом с exe
+Copy-Item -LiteralPath (Join-Path $root 'third_party\PawnIO.Modules\AMDFamily17.bin') -Destination (Split-Path -Parent ([IO.Path]::GetFullPath($Out))) -Force
 "Собрано: $Out ($version)"
