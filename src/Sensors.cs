@@ -171,7 +171,8 @@ namespace WaterLook
 
         public static string ModulePath
         {
-            get { return System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AMDFamily17.bin"); }
+            // рядом с WaterLook.exe, а не с exe процесса: в хабе процесс — хаб
+            get { return System.IO.Path.Combine(AppSettings.ProgramFolder, "AMDFamily17.bin"); }
         }
 
         static T Fn<T>(string name) where T : class

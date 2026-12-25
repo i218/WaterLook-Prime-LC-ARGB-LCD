@@ -8,7 +8,15 @@
 | `src/PrimeLcHid.cs` | `HidDevice`: доступ к HID через `setupapi.dll`, `hid.dll`, `kernel32.dll`. Ничего не знает об экране. |
 | `src/Sensors.cs` | Датчики: `CpuCounters` (счётчики Windows), `PawnIoTemp` (драйвер PawnIO, модуль `AMDFamily17.bin`), `AsusWmiTemp` (регистры через ASUS WMI), `NvidiaGpu` (NVML). |
 | `src/CoolerController.cs` | Логика без окна: раз в секунду читает датчики и шлёт на экран, автоматика блокировки и сна, темы, защита от мигания, сеансы Windows. |
-| `src/WaterLookApp.cs` | Приложение: `AppSettings` (settings.json), `Autostart` (задача планировщика), `AppIcon`, `MainForm` (окно и трей), `Program` (точка входа, один экземпляр). |
+| `src/Settings.cs` | `AppSettings` (settings.json, формат и миграции), `ProgramFolder` — папка `WaterLook.exe`. |
+| `src/SystemWatch.cs` | `SystemWatch`: блокировка, смена сеанса и сон Windows для `CoolerController`. Без окна, поэтому работает и в отдельном WaterLook, и в хабе. |
+| `src/DeviceOwner.cs` | `DeviceOwner`: кто ведёт экран в сеансе — отдельный WaterLook или хаб, см. [Модуль для хаба](#модуль-для-хаба). |
+| `src/CoolerPanel.cs` | `CoolerPanel : UserControl`: экран и тема, данные на экране, температура процессора, автоматика, статус, пункты для меню трея. Одна и та же в окне WaterLook и во вкладке хаба. |
+| `src/Shell.cs` | Отдельный запуск: `MainForm` — окно вокруг `CoolerPanel`, трей, язык, API-сервер. |
+| `src/Autostart.cs` | `Autostart`: задача планировщика на пользователя (только для отдельного запуска). |
+| `src/Program.cs` | Точка входа: один экземпляр, копия с правами через задачу, захват экрана, окно. |
+| `src/HubModule.cs` | `HubModule`: контракт с хабом, см. [Модуль для хаба](#модуль-для-хаба). |
+| `src/AppIcon.cs` | Иконка экрана, рисуется кодом. |
 | `src/SessionInfo.cs` | `SessionInfo.IsActiveConsole`: сеанс процесса сейчас на консоли. |
 | `src/ApiServer.cs` | HTTP-сервер на `TcpListener(127.0.0.1)`: разбор запроса, проверка `Host` и ключа, JSON-ответ. `ApiKeys`: генерация ключа и SHA-256. |
 | `src/ApiHandler.cs` | Маршруты API и разбор параметров. |
@@ -19,15 +27,22 @@
 | `research/` | Скрипт и дампы поиска температуры через ASUS WMI. |
 | `third_party/PawnIO.Modules/` | Официальный модуль PawnIO `AMDFamily17.bin` (LGPL-2.1-or-later). |
 | `docs/`, `tools/wiki.ps1` | Документация и её публикация в вики. |
+| `tools/test.ps1` | Проверки без водянки, см. [Проверка](#проверка). |
+| `releases/`, `tools/github_release.py`, `tests/release/` | Сборка архива и публикация релиза на GitHub, см. [releases/README.md](../releases/README.md). |
+| `.github/workflows/` | `checks.yml` — проверки на каждый push, `release.yml` — выпуск по тегу `vX.Y.Z`. |
 
 ## Слои
 
 ```
- окно / трей ─┐
- автоматика  ─┼─► CoolerController ─► PrimeLcDevice ─► HidDevice ─► hid.dll ─► экран
- API         ─┘         │
-                        └─► Sensors (счётчики, PawnIO, ASUS WMI, NVML)
+ Shell (окно, трей, API-сервер) ─┐
+ или хаб (HubModule)             ├─► CoolerPanel ─┐
+ SystemWatch (блокировка, сон)  ─┼────────────────┼─► CoolerController ─► PrimeLcDevice ─► HidDevice ─► hid.dll ─► экран
+ ApiHandler                     ─┘                ┘         │
+                                                            └─► Sensors (счётчики, PawnIO, ASUS WMI, NVML)
 ```
+
+- **Ядро без окна** — `PrimeLcDevice`, `Sensors`, `CoolerController`, `ApiHandler`, `AppSettings`, `SystemWatch`. Оно одинаково в отдельном WaterLook и в хабе.
+- **CoolerPanel** — интерфейс экрана. Трей, автозапуск, язык и порт API ей не принадлежат: их показывает тот, кто держит панель (`MainForm` или хаб).
 
 - **PrimeLcDevice** знает про экран всё: формат пакета, контрольную сумму, как кодировать числа.
 - **CoolerController** знает про приложение: что и когда слать, что погасить при блокировке и что вернуть, как переподключиться. Его методы можно звать из любого потока: состояние под замком `sync`.
@@ -37,9 +52,10 @@
 
 | Поток | Что делает |
 |---|---|
-| UI (STA) | Окно, трей, системные события. |
+| UI (STA) | Окно, трей. `CoolerController.Changed` приходит из потоков контроллера, панель переходит в UI через `BeginInvoke`. |
 | Таймер контроллера | Раз в секунду: датчики, сеанс, отправка на экран. |
-| `SystemEvents` | Блокировка и сон, передаются в контроллер. |
+| `SystemEvents` | Блокировка и сон. `SystemWatch` передаёт их контроллеру в пуле потоков, а `Suspend` — сразу, чтобы экран погас до сна. |
+| ThreadPool, `DeviceOwner` | Ждёт просьб другой копии показать окно или отдать экран и передаёт их в UI. |
 | Сервер API | Принимает соединения; каждый запрос — в пуле потоков. |
 
 ## Один экземпляр и права
@@ -47,6 +63,30 @@
 Mutex и событие показа окна в пространстве `Local\` (своё у каждого сеанса Windows) с ACL текущего пользователя: копия с правами администратора и копия без них — один и тот же пользователь, и вторая должна уметь показать окно первой. Права администратора нужны драйверу PawnIO и ASUS WMI, поэтому автозапуск — задача планировщика с наивысшими правами (см. [руководство](user-guide.md#автозапуск)).
 
 Экраном управляет только копия, чей сеанс на консоли (`SessionInfo.IsActiveConsole`). Контроллер проверяет это каждую секунду: при уходе с консоли закрывает устройство и ничего не шлёт, при возвращении восстанавливает своё состояние. Блокировка обрабатывается через 1,5 с, чтобы отличить её от смены пользователя.
+
+## Модуль для хаба
+
+Хаб — отдельная программа в своём репозитории. Общего кода у WaterLook с хабом нет: хаб загружает `WaterLook.exe` как сборку (`Assembly.LoadFrom`), находит `public static class WaterLook.HubModule` и общается с ним только типами .NET Framework — словарями, делегатами и элементами WinForms. Поэтому WaterLook собирается и работает без хаба, а хаб — без WaterLook.
+
+Контракт, версия 1 (`HubModule.Contract`):
+
+| Член | Что делает |
+|---|---|
+| `Describe()` | Словарь: `id` (`waterlook`), `name`, `version` (из `VERSION`), `contract` (1), `needsAdmin` (`true`: температура через PawnIO), `description`. |
+| `Start(host)` | `host` — словарь: `settingsPath` (файл настроек водянки в папке хаба), `language` (`auto`/`ru`/`en`), `notify` (`Action`: состояние изменилось, пора обновить иконку и трей), `show` (`Action`: показать окно хаба). Возвращает словарь делегатов ниже. |
+| `panel` | `Func<Control>`: вкладка — `CoolerPanel` или, пока экран у отдельного WaterLook, надпись и кнопка «Забрать в хаб». |
+| `tray` | `Func<ToolStripItem[]>`: пункты водянки для подменю трея; строятся заново при каждом вызове. |
+| `api` | `Func<string, string, IDictionary<string, object>, IDictionary<string, object>>`: метод, путь без префикса хаба (`/api/status`), тело → `{ code, body }`. Тот же `ApiHandler`, что у отдельного API. Ключи, порт и `Host` проверяет хаб. |
+| `status` | `Func<string>`: строка статуса. |
+| `icon` | `Func<Icon>`: иконка для трея хаба (горит / погашен). |
+| `setLanguage` | `Action<string>`: сменить язык, панель пересобирается. |
+| `stop` | `Action`: отпустить экран, он остаётся как есть. |
+
+Всё, кроме `api`, вызывается в потоке окна хаба. `api` можно звать из любого потока: контроллер потокобезопасен.
+
+`AMDFamily17.bin` и `settings.json` по умолчанию ищутся в папке `WaterLook.exe` (`AppSettings.ProgramFolder`), а не в папке процесса: в хабе процесс — хаб.
+
+**Кто ведёт экран.** Тот, кто держит mutex `Local\WaterLook.Device` (`DeviceOwner`). Отдельный WaterLook при запуске сначала проверяет его: если экран ведёт хаб, он сигналит `Local\WaterLook.Device.Show` (хаб показывает окно) и выходит, не запуская задачу автозапуска. Модуль в хабе, не сумев занять mutex, экран не трогает и пробует раз в секунду. Кнопка «Забрать в хаб» сигналит `Local\WaterLook.Device.Release`: отдельный WaterLook закрывается, экран остаётся как есть, и хаб занимает mutex. У объектов явный доступ для текущего пользователя: копии с правами администратора и без них должны видеть друг друга.
 
 ## Настройки: формат и миграции
 
@@ -66,6 +106,25 @@ Mutex и событие показа окна в пространстве `Local
 ```
 
 Компилятор `csc.exe` из .NET Framework 4, C# 5, AnyCPU, WinForms. Ссылки: `System`, `System.Drawing`, `System.Windows.Forms`, `System.Web.Extensions`, `System.Management`.
+
+## Проверка
+
+```powershell
+.\tools\test.ps1
+```
+
+Проверки не требуют водянки, датчиков и сети. Они проверяют:
+- сборку и версию exe;
+- синтаксис и кодировку скриптов;
+- числа на экране: разбор ручного ввода, округление показаний, пакет 0x20 из [протокола](protocol.md#команда-0x20-данные-для-экрана);
+- загрузку и миграцию `settings.json`;
+- ключи API;
+- модуль хаба: `Describe`, `Start` при экране, занятом другой копией (экран не трогается, API 503), экспорт и `stop`;
+- документацию.
+
+На GitHub их запускает workflow **Checks** на каждый push, а **Publish release** — перед выпуском (см. [releases/README.md](../releases/README.md)).
+
+Работу с самим экраном автоматически не проверить. Протокол проверялся на устройстве (см. [протокол](protocol.md#проверка)).
 
 ## Документация и вики
 

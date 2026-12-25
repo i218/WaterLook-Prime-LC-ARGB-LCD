@@ -8,3 +8,8 @@ obj/
 /settings.json
 /settings.json.*
 /AMDFamily17.bin
+
+# архивы релизов
+/releases/*.zip
+/releases/*.sha256
+/releases/.staging-*
