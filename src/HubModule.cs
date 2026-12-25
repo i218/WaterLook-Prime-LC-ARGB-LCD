@@ -69,7 +69,7 @@ namespace WaterLook
         CoolerPanel panel;
         SystemWatch watch;
         ApiHandler api;
-        bool stopped;
+        volatile bool stopped;   // api зовут из потоков сервера хаба
 
         public HubInstance(IDictionary<string, object> h)
         {
@@ -164,7 +164,8 @@ namespace WaterLook
             Dictionary<string, object> res = new Dictionary<string, object>();
             ApiResult r;
             ApiHandler a = api;
-            if (a == null)
+            if (stopped) r = ApiResult.Error(503, "WaterLook is stopped in the hub");
+            else if (a == null)
             {
                 r = ApiResult.Error(503, "screen unavailable: WaterLook is running on its own");
             }
